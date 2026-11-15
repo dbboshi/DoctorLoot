@@ -1,0 +1,28 @@
+## Interface: 120105
+## Title: 大饼博士的装备速查手册
+## Notes: Mythic+ / Raid loot browser with watchlist and roll history
+## Notes-zhCN: 大秘境与团队副本装备速查手册（含关注列表、ROLL 币掉落记录）
+## Author: 大饼博士
+## X-Website: https://github.com/dbboshi
+## Version: 2.6.1
+## Category: Dungeons & Raids
+## SavedVariablesPerCharacter: DoctorLootDB, LifaMpLoopDB
+## IconTexture: Interface\Icons\INV_Misc_Book_06
+## AddonCompartmentFunc: DoctorLoot_OnCompartmentClick
+## AddonCompartmentFuncOnEnter: DoctorLoot_OnCompartmentEnter
+## AddonCompartmentFuncOnLeave: DoctorLoot_OnCompartmentLeave
+
+Locale\zhCN.lua
+Core.lua
+ItemDB.lua
+Data.lua
+UI.lua
+BrowseByStats.lua
+BrowseByDungeon.lua
+BrowseByRaid.lua
+Watchlist.lua
+RollHistory.lua
+SpecLoot.lua
+Settings.lua
+LootMonitor.lua
+MinimapButton.lua
