@@ -7,7 +7,7 @@ local ADDON_NAME, addon = ...
 -- Namespace accessible everywhere
 DoctorLoot = addon
 
-addon.version = "2.6.1"
+addon.version = "2.6.2"
 addon.BUILD   = 120105        -- TOC interface used for this build
 -- 缓存口径版本：赛季/属性口径变了就改这里，旧存档会自动作废
 addon.CACHE_VERSION = "12.2.0-pool-v1"

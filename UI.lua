@@ -834,17 +834,21 @@ function addon:CreateItemRow(parent, index)
     row.nameText:SetJustifyH("LEFT")
     row.nameText:SetWordWrap(false)
 
-    -- Sub info (dungeon + boss)
+    -- Sub info (dungeon + boss + token tag)
+    --   这一行独占整行宽度：以前右边界被钉在 -300（给属性文字留位），
+    --   套装兑换物的副标题特别长，单行放不下就被裁成 "..."。
+    --   属性文字挪到第一行右侧后，副标题可以用满整行。
     row.subText = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     row.subText:SetPoint("TOPLEFT", row.nameText, "BOTTOMLEFT", 0, -2)
-    row.subText:SetPoint("RIGHT", row, "RIGHT", -300, 0)
+    row.subText:SetPoint("RIGHT", row, "RIGHT", -8, 0)
     row.subText:SetJustifyH("LEFT")
     row.subText:SetTextColor(0.6, 0.6, 0.6)
+    -- 只显示一行：空间不够就交给客户端显示 "..."，不折行、不撑高行高。
     row.subText:SetWordWrap(false)
 
-    -- Stats text (right side)
+    -- Stats text (right side of the FIRST line, same row as the item name)
     row.statsText = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    row.statsText:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+    row.statsText:SetPoint("TOPRIGHT", row, "TOPRIGHT", -8, -2)
     row.statsText:SetJustifyH("RIGHT")
     row.statsText:SetWidth(286)
     row.statsText:SetWordWrap(false)
@@ -880,15 +884,6 @@ function addon:CreateItemRow(parent, index)
 
         if addon.HasRolledItem and addon:HasRolledItem(self.itemID) then
             GameTooltip:AddLine(L["ROLL_BADGE_TIP"], 1, 0.82, 0)
-        end
-        -- 专精标记：这件装备在冒险指南里属于哪几个专精
-        --   换专精后列表会变，能不能拿一目了然
-        if addon.GetSpecNamesForItem then
-            local names = addon:GetSpecNamesForItem(self.itemID)
-            if names and #names > 0 then
-                GameTooltip:AddLine(string.format(L["SPEC_LIST_LINE"], table.concat(names, " / ")),
-                    0.6, 0.85, 0.6)
-            end
         end
         -- ROLL 币池进度：本池已抽到几件 / 共几件（抽完一轮游戏会重置）
         if addon.GetRollPoolTooltipLine then

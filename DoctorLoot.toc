@@ -4,7 +4,7 @@
 ## Notes-zhCN: 大秘境与团队副本装备速查手册（含关注列表、ROLL 币掉落记录）
 ## Author: 大饼博士
 ## X-Website: https://github.com/dbboshi
-## Version: 2.6.1
+## Version: 2.6.2
 ## Category: Dungeons & Raids
 ## SavedVariablesPerCharacter: DoctorLootDB, LifaMpLoopDB
 ## IconTexture: Interface\Icons\INV_Misc_Book_06

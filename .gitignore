@@ -4,8 +4,8 @@
 #   CHANGELOG.md / Changelog.md / changelog.md / CHANGELOG.MD 等
 #   子目录里的同名文件同样被忽略（不加前导斜杠）
 # ---------------------------------------------------------------
-[Cc][Hh][Aa][Nn][Gg][Ee][Ll][Oo][Gg].md
-[Cc][Hh][Aa][Nn][Gg][Ee][Ll][Oo][Gg].markdown
+# [Cc][Hh][Aa][Nn][Gg][Ee][Ll][Oo][Gg].md
+# [Cc][Hh][Aa][Nn][Gg][Ee][Ll][Oo][Gg].markdown
 
 # ---------------------------------------------------------------
 # 本地工作目录（编辑器/工具元数据，不参与发布）

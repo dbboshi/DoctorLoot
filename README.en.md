@@ -2,24 +2,84 @@
 
 [简体中文](README.md) | **English**
 
-> World of Warcraft Retail · 12.1.5 (Interface 120105) · version 2.6.1
+> World of Warcraft Retail · 12.1.5 (Interface 120105) · version 2.6.2
 
-DoctorLoot copies the loot tables from the in-game **Encounter Journal** into a local snapshot,
-so you can filter gear by class, specialization, slot and stat without clicking through the journal.
-Everything is read from the game client itself — **no network access, no external data packs**.
+DoctorLoot turns the in-game **Encounter Journal** into a searchable, one-window loot table for the
+current season. It reads loot lists straight from your game client, caches them locally, and lets you
+filter the whole season's gear by specialization, slot and stat in a single click — without alt-tabbing
+to a database website or expanding eight dungeons and three raids by hand.
+
+It adds no new game mechanics. What it removes is a chore the base game never really solved: looking
+things up while everyone else is already standing at the keystone. Everything comes from the client
+itself — **no network requests, no external data packs, no stale database**. When your game knows an
+item exists, DoctorLoot knows it too.
 
 ---
 
-## What it is for
+## What you'll actually experience
 
-Three questions come up constantly in Mythic+ and raids:
+### "Which dungeon drops the haste piece I need?"
 
-- Does this item even drop, and from which boss?
-- Can *my spec* get it? (Not "can I equip it" — does the journal actually offer it to my spec.)
-- Do I already own it? Have I already spent a bonus roll on it?
+You're two haste pieces from a breakpoint and you have one key left tonight. Open `/dl`, go to the
+**Stats** tab, check Haste, and the window fills with every haste item from the season's eight Mythic+
+dungeons and three raids. Each row carries its dungeon and boss name, so you can choose the key you
+actually want to run instead of gambling. The slot sidebar narrows it to trinkets if that is all you
+are missing. In the base game the same question means opening the journal, expanding each boss one at
+a time, and sorting the results in your head.
 
-The journal has all the answers, but browsing it is slow. DoctorLoot scans the current season's loot
-once after login, caches it in saved variables, and does all filtering in memory from then on.
+### "My other spec gets different loot from me"
+
+You play a Druid — Guardian for Mythic+, Restoration for raids. The game's own "can equip" check treats
+both as leather wearers, so it cannot tell you what the journal actually gives each of them. DoctorLoot
+records the journal's loot list *for every spec* as a local bitmask. Switch the dropdown from Guardian
+to Restoration and the whole window re-filters to a different set of items. You stop guessing whether a
+trinket is worth a bonus roll for your healing spec, and you stop keeping a wiki tab open to answer it.
+
+### "Someone looted what I need, and I almost missed it"
+
+Right-click any item row to add it to your watchlist. When a party member loots a watched item,
+DoctorLoot whispers them automatically asking for a trade, with a 60-second per-player cooldown so it
+never turns into spam. You don't have to watch the loot feed mid-pull, and you don't have to type a
+whisper five minutes later after forgetting who won it. Loot the item yourself and it drops off the
+list automatically. The whole behavior can be switched off on the Watchlist tab.
+
+### "Which items have I already spent a bonus roll on?"
+
+Bonus rolls draw from a **pool**: one per dungeon or raid boss, each item rollable once, with the game
+resetting the pool when it empties. The client does not show you that pool's state after you log out.
+DoctorLoot does. Every item obtained from a bonus roll gets a small dice badge on its icon, and rows
+show which items in the pool are already spent. Ctrl + right-click marks one manually if you missed the
+result, and `/dl roll import` backfills the history from SimulationCraft. You stop spending currency
+on a pool you have already emptied.
+
+### "Where is this boss's tier piece?"
+
+In 12.x, tier sets drop as **tokens**, not armor pieces — a currency-like item exchanged for a specific
+slot, plus a material-type curio from the final boss. Because those items are not equipment, ordinary
+loot browsers skip them entirely and the Stats tab shows nothing. DoctorLoot collects them on the Raid
+tab, labels them "tier token", and infers armor type and slot from the name, so a row effectively reads
+"this boss drops the hand token". You know what a boss is worth before you pull it.
+
+### "Why is this boss list in the wrong order?"
+
+Bosses appear in the order the Encounter Journal displays them, not sorted by internal encounter ID.
+On raids where the two disagree, the list still matches what you see in game.
+
+---
+
+## Why this is different from looking it up online
+
+- **Client-authoritative.** Data comes from the game you are running. No third-party database to go
+  stale after a patch, no network call to fail while you are in a dungeon queue.
+- **Instant filtering.** After the one-time scan caches the season, every filter is a local table
+  lookup: no page loads, no spinners, no waiting on someone else's server.
+- **One window, five views.** Stats, Dungeon, Raid, Watchlist and Settings share the same class/spec
+  selection, so changing spec re-filters every view at once.
+- **State you cannot otherwise see together.** Ownership checkmarks, bonus-roll dice badges and the
+  source boss all sit on the same row as the item name.
+
+Bottom line: DoctorLoot does not change how you play. It removes the part where you stop playing to
+look things up.
 
 ---
 
@@ -97,7 +157,7 @@ Type `/dl` in game to open the main window, or click the minimap button.
 
 | Action | Effect |
 | --- | --- |
-| Hover | Full item tooltip (source, bonus-roll state, usable specs) |
+| Hover | Full item tooltip (watch state, bonus-roll state, roll-mark hint) |
 | **Shift + Left-click** | Insert the item link into chat |
 | **Ctrl + Left-click** | Dress up (preview) |
 | **Right-click** | Add to / remove from the watchlist |
@@ -191,4 +251,5 @@ DoctorLoot/
 
 Inspired by the discontinued **LifaMpLoop** addon; the data layer and UI were rewritten on top of it.
 
-Author: 大饼博士 · <https://github.com/dbboshi>
+Author: 大饼博士 · <https://github.com/dbboshi/DoctorLoot>
+ 

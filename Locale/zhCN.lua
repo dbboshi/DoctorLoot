@@ -112,7 +112,6 @@ if locale == "zhCN" or locale == "zhTW" then
     L["SPEC_SCAN_INCOMPLETE"] = "专精标记不完整：部分专精没读到掉落（冒险指南还在加载），稍后自动重试"
     L["SPEC_SCAN_FAILED"] = "专精标记扫描失败：冒险指南还没有数据，稍后会自动重试"
     L["SPEC_SCAN_PROGRESS"] = "正在从冒险指南标记专精掉落… %d / %d"
-    L["SPEC_LIST_LINE"] = "可装备专精：%s"
     L["TAG_TIER_TOKEN"] = "套装兑换物"
 
     -- 设置页
@@ -245,7 +244,6 @@ else
     L["SPEC_SCAN_INCOMPLETE"] = "Spec marks incomplete: some specs returned no loot (Adventure Guide still loading), will retry"
     L["SPEC_SCAN_FAILED"] = "Spec mark scan failed: Adventure Guide data not ready, will retry later"
     L["SPEC_SCAN_PROGRESS"] = "Marking spec loot from the Adventure Guide… %d / %d"
-    L["SPEC_LIST_LINE"] = "Usable by: %s"
     L["TAG_TIER_TOKEN"] = "Tier token"
 
     L["SETTINGS_HOTKEY"] = "Toggle hotkey"
