@@ -1,18 +1,23 @@
 ## Interface: 120105
 ## Title: 大饼博士的装备速查手册
-## Notes: Mythic+ / Raid loot browser with watchlist and roll history
+## Title-enUS: DoctorLoot's Loot Handbook
+## Notes: Mythic+ / Raid loot browser with watchlist and bonus-roll history
 ## Notes-zhCN: 大秘境与团队副本装备速查手册（含关注列表、ROLL 币掉落记录）
+## Notes-enUS: Mythic+ and raid loot browser with watchlist and bonus-roll history
 ## Author: 大饼博士
 ## X-Website: https://github.com/dbboshi
-## Version: 2.6.2
+## Version: 2.6.4
 ## Category: Dungeons & Raids
+## SavedVariables: DoctorLootSharedDB
 ## SavedVariablesPerCharacter: DoctorLootDB, LifaMpLoopDB
 ## IconTexture: Interface\Icons\INV_Misc_Book_06
 ## AddonCompartmentFunc: DoctorLoot_OnCompartmentClick
 ## AddonCompartmentFuncOnEnter: DoctorLoot_OnCompartmentEnter
 ## AddonCompartmentFuncOnLeave: DoctorLoot_OnCompartmentLeave
 
+Locale\enUS.lua
 Locale\zhCN.lua
+Locale\init.lua
 Core.lua
 ItemDB.lua
 Data.lua

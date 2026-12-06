@@ -76,7 +76,7 @@ end
 local function OnPlayerLootedWatchedItem(itemID, itemLink)
     addon:RemoveFromWatchlist(itemID)
     local msg = string.format(L["ITEM_OBTAINED"], itemLink or itemID)
-    print("|cff00ccff[大饼博士]|r " .. msg)
+    print(addon.PREFIX .. msg)
 end
 
 --------------------------------------------------------------
@@ -113,7 +113,7 @@ local function OnPartyMemberLootedWatchedItem(playerName, itemID, itemLink)
     local ok = pcall(SendChatMessage, whisperMsg, "WHISPER", nil, playerName)
     if not ok then return end
 
-    print("|cff00ccff[大饼博士]|r " .. string.format(L["WHISPER_SENT"], playerName))
+    print(addon.PREFIX .. string.format(L["WHISPER_SENT"], playerName))
 end
 
 --------------------------------------------------------------

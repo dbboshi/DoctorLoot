@@ -78,10 +78,20 @@ function addon:BuildWatchlistTab(parent)
     templateBox:SetScript("OnEscapePressed", function(self)
         self:ClearFocus()
     end)
+    -- 默认文案在各语言里不一样（切换界面语言时输入框里可能还留着另一种语言的默认值），
+    -- 所以"是不是默认"要跟所有语言的默认值比，不能只比当前语言。
+    local function IsDefaultTemplate(text)
+        if text == nil or text == "" then return true end
+        for _, dict in pairs(addon.Locales or {}) do
+            if text == dict["LOOT_WHISPER_MSG"] then return true end
+        end
+        return false
+    end
+
     templateBox:SetScript("OnEditFocusLost", function(self)
         if addon.db then
             local text = self:GetText() or ""
-            if text == L["LOOT_WHISPER_MSG"] then
+            if IsDefaultTemplate(text) then
                 addon.db.whisperTemplate = ""
             else
                 addon.db.whisperTemplate = text
@@ -174,8 +184,9 @@ local function ResolveWatchEntry(itemID, info)
         link = info.link,
         slotKey = info.slotKey or "",
         stats = {},
-        dungeonName = info.dungeonName or "",
-        bossName = info.bossName or "",
+        -- 名字按 id 重新取（客户端语言），存档里的只是兜底
+        dungeonName = addon.LocalizeInstanceName(info.journalID or info.instanceID, info.dungeonName),
+        bossName = addon.LocalizeBossName(info.encounterID, info.bossName),
         ilvl = info.ilvl or 0,
         myth = (info.ilvl or 0) > 0,
     }

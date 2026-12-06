@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | **English**
 
-> World of Warcraft Retail · 12.1.5 (Interface 120105) · version 2.6.2
+> World of Warcraft Retail · 12.1.5 (Interface 120105) · version 2.6.4
 
 DoctorLoot turns the in-game **Encounter Journal** into a searchable, one-window loot table for the
 current season. It reads loot lists straight from your game client, caches them locally, and lets you
@@ -90,7 +90,7 @@ look things up.
 | Tab | Contents |
 | --- | --- |
 | **Stats** | Filter by Crit / Haste / Mastery / Versatility across all instances — "I want to stack haste, which items can I farm?" |
-| **Dungeon** | Grouped by dungeon → boss, with a slot sidebar to narrow further |
+| **Dungeon** | First entry "All Dungeons" filters the whole season at once; otherwise grouped by dungeon → boss with a slot sidebar |
 | **Raid** | Grouped by raid → boss, in the same order as the Encounter Journal |
 
 All three tabs share the **class / specialization** dropdowns in the top-right corner; changing them
@@ -163,6 +163,18 @@ Type `/dl` in game to open the main window, or click the minimap button.
 | **Right-click** | Add to / remove from the watchlist |
 | **Ctrl + Right-click** | Toggle the "obtained via bonus roll" mark |
 
+### Interface language
+
+Two buttons in the **top title bar**, immediately to the left of the class/spec selector, switch
+between **中文 / EN** with one click, and it applies immediately - no reload (hover them for a
+tooltip). The choice is stored per character; if you never pick one, the addon follows your game
+client's language. Slash shortcuts: `/dl zh` and `/dl en`.
+
+One boundary is worth spelling out: **the addon's own text** (tabs, labels, tooltips, settings, chat
+output) follows this switch. **Item, dungeon and boss names** come from the game client and follow the
+game's own language - on a Chinese client with the English UI, item names stay Chinese. That is not
+laziness; the client only ships names in one language.
+
 ### Commands
 
 | Command | Description |
@@ -175,6 +187,8 @@ Type `/dl` in game to open the main window, or click the minimap button.
 | `/dl spec` | Rebuild the per-spec loot marks from the Encounter Journal |
 | `/dl roll` | Print the bonus roll history |
 | `/dl roll import` | Import bonus roll history from SimulationCraft |
+| `/dl zh` | Switch the interface to Chinese |
+| `/dl en` | Switch the interface to English |
 | `/dl icon` | Show / hide the minimap button |
 | `/dl test` | Test mode: prints detailed info for any loot event |
 | `/dl debug` | Print instance lists, scan results and boss order (troubleshooting) |
@@ -184,20 +198,38 @@ Type `/dl` in game to open the main window, or click the minimap button.
 
 ## About the data
 
-- **Scope**: the current season's 8 Mythic+ dungeons plus the current tier's 3 raids. The scope lives in two
-  whitelists at the top of `Data.lua` — `SEASON_DUNGEONS` and `CURRENT_RAIDS` — which is what you edit when
-  the season rotates.
-- **When it scans**: whenever the addon version or the pool format changes, the data is rebuilt once after
-  login (a few seconds). The pool is cached by version stamp, so subsequent logins read straight from saved
-  variables. You can also force a resync with "Refresh loot data" in settings.
+- **Scope**: the current season's Mythic+ dungeons plus the current tier's raids. The dungeon list follows
+  **the challenge-mode season table**, so a season rotation or a newly added dungeon is picked up automatically;
+  the `SEASON_DUNGEONS` / `CURRENT_RAIDS` whitelists at the top of `Data.lua` only fix the display order and act
+  as a fallback, and raids are additionally extended with any raid newer than the whitelist. When a patch adds
+  an instance, one "Refresh loot data" is enough — no addon update required.
+- **When it scans**: every scan records the **addon version, game version and build number** it was taken with.
+  After an addon update, a game patch or a first install, the data is re-scanned once at login (the old data is
+  shown until the new scan lands, so the list is never empty). You can also force a resync with
+  "Refresh loot data" in settings.
+- **Language**: the scan result also records the **client language** it was captured in. Stored
+  dungeon/boss/item names are a snapshot in that language, so logging in after a client language change
+  triggers one automatic re-scan instead of showing a mix of two languages. What you see on screen is
+  always fetched from the client in its current language; the stored names are only a fallback.
+- **Saved variables**: loot data lives in the **account-wide** save (`DoctorLootSharedDB`) — any character scans
+  once and every other character on the account reads the same pool, so nothing is duplicated per character.
+  Roll-currency records, owned-item history, the watchlist and settings stay in the **per-character** save
+  (`DoctorLootDB`) and never leak between characters.
 - **Tier sets**: in 12.x, tier sets drop as **tokens** (currency-like "Venomwoven Idol" style items, plus the
   final boss's material-type curio), not as armor pieces. They are not equipment, so DoctorLoot collects them
   separately on the Raid tab and labels them "tier token", inferring armor type from the name prefix and slot
-  from the suffix. Having no stats, they **never appear on the Stats tab**.
+  from the suffix. Tokens themselves have no stats and never appear on the Stats tab. The **finished set pieces**
+  you get in exchange (head/shoulder/chest/hands/legs, one set per class) are not listed in the Encounter
+  Journal at all; DoctorLoot adds them by item ID under the boss that drops the matching token, so their
+  stats are searchable on the Stats tab too. On the Raid tab each boss gets its own group header, then its real
+  drops (tokens included), then these exchange-only pieces last — each piece carries a yellow "Tier · exchange"
+  tag at the right end of its second line, so it is obvious at a glance, and no divider lines are used any more.
+  Pieces are class-filtered, so only your current class's set is shown.
 - **Boss order**: taken from the journal's enumeration index (the order the Encounter Journal displays),
   not from `journalEncounterID`.
 - **Stats / item level**: a snapshot taken at scan time; anything not yet cached by the client is filled in
-  after login.
+  after login. The client reports tier set pieces at their base item level (219); DoctorLoot converts them to
+  the **Myth 6/6 (334)** values, so the tooltip preview and the Stats tab show max-level numbers.
 
 ---
 
@@ -214,7 +246,9 @@ the addon's own sanity checks decide the data is unreliable, it falls back to pr
 so in chat.
 
 **Tier pieces show as "tier token" with no stats on the Raid tab**
-Correct — tokens have no stats. They are there to show which boss drops which set slot.
+The token itself has no stats; it only tells you which set slot that boss drops. Under the same boss
+you will also find the **finished pieces** (named set armor, one per class) with real stats and item level —
+those are searchable on the Stats tab as well.
 
 **Data is wrong after a game patch**
 Major patches change instance, boss and item IDs. Update the whitelists at the top of `Data.lua`, then run
@@ -228,6 +262,9 @@ current expansion instead of showing nothing at all.
 ```
 DoctorLoot/
 ├── DoctorLoot.toc        Addon manifest (load order)
+├── Locale/enUS.lua       English strings (master table; missing keys fall back here)
+├── Locale/zhCN.lua       Simplified Chinese strings
+├── Locale/init.lua       Localization engine (runtime language switching)
 ├── Core.lua              Bootstrap, saved-variable defaults, slash commands, helpers
 ├── ItemDB.lua            Item stats, class/spec rules, pool compaction and caching
 ├── Data.lua              Journal scanning, scope whitelists, filtering, auto-fill

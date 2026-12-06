@@ -66,7 +66,7 @@ function addon:BuildStatsTab(parent)
     -- Stat checkboxes
     filterBar.checkboxes = {}
     for i, statInfo in ipairs(STAT_LIST) do
-        local cb = CreateFrame("CheckButton", "DoctorLootStatCB" .. i, filterBar, "UICheckButtonTemplate")
+        local cb = CreateFrame("CheckButton", addon.UIName("DoctorLootStatCB" .. i), filterBar, "UICheckButtonTemplate")
         cb:SetSize(26, 26)
         cb:SetPoint("TOPLEFT", filterBar, "TOPLEFT", 8 + (i - 1) * 150, -20)
         cb:SetChecked(true)

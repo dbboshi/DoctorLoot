@@ -14,6 +14,16 @@ local capturing = false
 local captureFrame
 local captureToken = 0  -- 捕获会话号，防止过期的延时回调改提示文字
 
+-- 说明文字统一行宽：主界面宽 940，内容区左右各留 10，文字起始 x=18、
+-- 右侧分隔线收到 -24，可用宽度约 878。取 820 让每段说明的换行列一致，
+-- 又不顶到右边的按钮/装饰线（中英文都够用）。
+local SETTINGS_TEXT_WIDTH = 820
+
+local function SetSettingsTextWidth(fontString)
+    fontString:SetWidth(SETTINGS_TEXT_WIDTH)
+    if fontString.SetWordWrap then fontString:SetWordWrap(true) end
+end
+
 --------------------------------------------------------------
 -- 快捷键：应用 / 保存
 --------------------------------------------------------------
@@ -131,7 +141,7 @@ local function EnsureCaptureFrame()
         addon.db.hotkey = str
         addon:ApplyHotkey()
         StopCapture()
-        print("|cff00ccff[大饼博士]|r " .. string.format(L["SETTINGS_HOTKEY_SAVED"], FormatKeyLabel(str)))
+        print(addon.PREFIX .. string.format(L["SETTINGS_HOTKEY_SAVED"], FormatKeyLabel(str)))
     end)
 
     return captureFrame
@@ -190,9 +200,9 @@ function addon:RebuildAllRecords()
             return
         end
 
-        print("|cff00ccff[大饼博士]|r " ..
+        print(addon.PREFIX ..
             string.format(L["RESCAN_DONE"], dungeonCount, raidCount) ..
-            (rollCount > 0 and ("，" .. string.format(L["ROLL_RECORD_COUNT"], rollCount)) or ""))
+            (rollCount > 0 and (L["CLAUSE_SEP"] .. string.format(L["ROLL_RECORD_COUNT"], rollCount)) or ""))
 
         if addon.RefreshSettingsTab then addon:RefreshSettingsTab() end
     end
@@ -225,7 +235,7 @@ function addon:BuildSettingsTab(parent)
 
     local hotkeyDesc = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     hotkeyDesc:SetPoint("TOPLEFT", hotkeyHeader, "BOTTOMLEFT", 0, -6)
-    hotkeyDesc:SetWidth(620)
+    SetSettingsTextWidth(hotkeyDesc)
     hotkeyDesc:SetJustifyH("LEFT")
     hotkeyDesc:SetText(L["SETTINGS_HOTKEY_DESC"])
     hotkeyDesc:SetTextColor(0.66, 0.66, 0.70)
@@ -257,7 +267,7 @@ function addon:BuildSettingsTab(parent)
         if addon.db then addon.db.hotkey = nil end
         addon:ApplyHotkey()
         if settingsFrame.RefreshHotkey then settingsFrame.RefreshHotkey() end
-        print("|cff00ccff[大饼博士]|r " .. L["SETTINGS_HOTKEY_CLEARED"])
+        print(addon.PREFIX .. L["SETTINGS_HOTKEY_CLEARED"])
     end)
 
     settingsFrame.RefreshHotkey = function()
@@ -282,7 +292,7 @@ function addon:BuildSettingsTab(parent)
 
     local rebuildDesc = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     rebuildDesc:SetPoint("TOPLEFT", rebuildHeader, "BOTTOMLEFT", 0, -6)
-    rebuildDesc:SetWidth(660)
+    SetSettingsTextWidth(rebuildDesc)
     rebuildDesc:SetJustifyH("LEFT")
     rebuildDesc:SetText(L["SETTINGS_REBUILD_DESC"])
     rebuildDesc:SetTextColor(0.66, 0.66, 0.70)
@@ -324,10 +334,11 @@ function addon:BuildSettingsTab(parent)
     settingsFrame.rollHint = rollHint
 
     -- 已拥有标记开关（KeystoneLoot 风格的对勾）
-    local ownedCB = CreateFrame("CheckButton", "DoctorLootShowOwnedCB", parent, "UICheckButtonTemplate")
+    local ownedCB = CreateFrame("CheckButton", addon.UIName("DoctorLootShowOwnedCB"),
+        parent, "UICheckButtonTemplate")
     ownedCB:SetSize(24, 24)
     ownedCB:SetPoint("TOPLEFT", clearRollBtn, "BOTTOMLEFT", 0, -6)
-    local ownedLabel = _G["DoctorLootShowOwnedCBText"]
+    local ownedLabel = _G[ownedCB:GetName() .. "Text"]
     if ownedLabel then
         ownedLabel:SetText(L["SETTINGS_SHOW_OWNED"])
         ownedLabel:SetTextColor(0.8, 0.8, 0.84)

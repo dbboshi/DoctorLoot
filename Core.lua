@@ -7,7 +7,7 @@ local ADDON_NAME, addon = ...
 -- Namespace accessible everywhere
 DoctorLoot = addon
 
-addon.version = "2.6.2"
+addon.version = "2.6.4"
 addon.BUILD   = 120105        -- TOC interface used for this build
 -- 缓存口径版本：赛季/属性口径变了就改这里，旧存档会自动作废
 addon.CACHE_VERSION = "12.2.0-pool-v1"
@@ -41,6 +41,60 @@ function addon.IsSecret(value)
     if issecretvalue == nil then return false end
     local ok, secret = pcall(issecretvalue, value)
     return ok and secret and true or false
+end
+
+--------------------------------------------------------------
+-- 游戏数据名（副本 / 首领）的实时解析
+--
+--   物品名 / 副本名 / 首领名**不存语言**：池子里存 id，显示时向客户端要，
+--   这样同一个存档在中文客户端显示中文、在英文客户端显示英文。
+--   客户端的物品/手册数据还没就绪时退回存档里的旧名字（快照）。
+--
+--   注意：这里跟随的是**客户端语言**，不是插件界面语言（见 Locale/init.lua）。
+--------------------------------------------------------------
+local function NameCache()
+    local cache = addon.nameCache
+    if type(cache) ~= "table" then
+        cache = {}
+        addon.nameCache = cache
+    end
+    return cache
+end
+
+local function AcceptName(name)
+    if type(name) ~= "string" or name == "" then return nil end
+    if addon.IsSecret(name) then return nil end
+    return name
+end
+
+-- 副本手册 ID → 副本名（客户端语言）
+function addon.LocalizeInstanceName(journalID, fallback)
+    if type(journalID) == "number" and journalID > 0 then
+        local cache = NameCache()
+        local key = "i" .. journalID
+        local hit = cache[key]
+        if hit == nil then
+            hit = AcceptName(addon.SafeCall(EJ_GetInstanceInfo, journalID))
+            if hit then cache[key] = hit end     -- 读不到不缓存，等手册就绪再试
+        end
+        if hit then return hit end
+    end
+    return fallback or ""
+end
+
+-- 首领 ID → 首领名（客户端语言）
+function addon.LocalizeBossName(encounterID, fallback)
+    if type(encounterID) == "number" and encounterID > 0 then
+        local cache = NameCache()
+        local key = "e" .. encounterID
+        local hit = cache[key]
+        if hit == nil then
+            hit = AcceptName(addon.SafeCall(EJ_GetEncounterInfo, encounterID))
+            if hit then cache[key] = hit end
+        end
+        if hit then return hit end
+    end
+    return fallback or ""
 end
 
 -- Safe global/nil-guarded call helper (returns nil instead of erroring)
@@ -83,7 +137,68 @@ local DB_DEFAULTS = {
     filterClassID = nil,     -- 右上角选择的职业（nil = 跟随当前角色）
     filterSpecID = 0,        -- 右上角选择的专精（0 = 全部专精）
     specLoot = nil,          -- 专精掉落标记（SpecLoot.lua 生成，见该文件）
+    -- lang = nil            -- 界面语言 "zhCN" / "enUS"；nil = 跟随客户端语言
 }
+
+--------------------------------------------------------------
+-- 存档分层
+--
+--   DoctorLootSharedDB —— **账号级**（toc: SavedVariables）
+--       装备抓取结果（itemPool）、raidCache、lootCache、specLoot、
+--       本赛季覆盖范围（scanScope）、抓取版本戳。
+--       同一账号下所有角色共用一份：谁先登录谁抓，其它角色直接读，
+--       不必每个角色各抓一遍、也不重复占存档空间。
+--
+--   DoctorLootDB —— **角色级**（toc: SavedVariablesPerCharacter）
+--       ROLL 币使用记录、已获得记录、关注列表、界面设置。
+--       这些是"这个角色自己的事"，绝不能跨角色串。
+--
+--   绑定方式：给角色级存档挂一个元表，把上面那几个共享字段的读写
+--   重定向到账号级存档。这样历史代码里的 self.db.itemPool / db.rollHistory
+--   全都不用改，写入也不会落到角色级存档里。
+--------------------------------------------------------------
+local SHARED_KEYS = {
+    itemPool      = true,   -- 装备池（真正的"抓取记录"）
+    raidCache     = true,
+    lootCache     = true,
+    specLoot      = true,   -- 专精掉落标记（账号级数据，与角色无关）
+    scanScope     = true,   -- 本赛季包含哪些副本（见 Data.lua）
+    cacheVersion  = true,
+}
+
+local function EnsureSharedDB()
+    if type(DoctorLootSharedDB) ~= "table" then DoctorLootSharedDB = {} end
+    return DoctorLootSharedDB
+end
+
+-- 老存档把装备池存在角色级：搬到账号级（只搬一次，后来者不覆盖）
+local function MigrateToShared(charDb, shared)
+    local moved = false
+    for k in pairs(SHARED_KEYS) do
+        if charDb[k] ~= nil then
+            if shared[k] == nil then shared[k] = charDb[k] end
+            charDb[k] = nil
+            moved = true
+        end
+    end
+    return moved
+end
+
+local function BindShared(charDb, shared)
+    return setmetatable(charDb, {
+        __index = function(_, k)
+            if SHARED_KEYS[k] then return shared[k] end
+            return nil
+        end,
+        __newindex = function(t, k, v)
+            if SHARED_KEYS[k] then
+                shared[k] = v
+            else
+                rawset(t, k, v)
+            end
+        end,
+    })
+end
 
 --------------------------------------------------------------
 -- DB init (also drops loot caches produced by another game build)
@@ -110,7 +225,7 @@ local function MigrateOldDB()
     DoctorLootDB.cacheVersion = nil                  -- 按新口径重建缓存
     DoctorLootDB.raidCache = {}
     LifaMpLoopDB = nil
-    print("|cff00ccff[大饼博士]|r 已从旧版本迁移关注列表与设置。")
+    print(addon.PREFIX .. addon.L["MIGRATED_OLD"])
 end
 
 local function InitDB()
@@ -118,6 +233,14 @@ local function InitDB()
     if type(DoctorLootDB) ~= "table" then
         DoctorLootDB = {}
     end
+
+    local shared = EnsureSharedDB()
+    if MigrateToShared(DoctorLootDB, shared) then
+        print(addon.PREFIX .. addon.L["DB_MIGRATED_SHARED"])
+    end
+    BindShared(DoctorLootDB, shared)
+    addon.sharedDB = shared
+
     ApplyDefaults(DoctorLootDB)
 
     -- 12.x seasons shuffle the dungeon pool: caches from another build are wrong.
@@ -127,6 +250,17 @@ local function InitDB()
     end
 
     addon.db = DoctorLootDB
+
+    -- 界面语言：存档里选过就用存档的，没选过跟随客户端语言
+    if addon.ApplyLocale then
+        local lang = DoctorLootDB.lang
+        if lang and not addon.IsLanguageAvailable(lang) then
+            DoctorLootDB.lang = nil     -- 存档里是已经不支持的语言码，清掉重新跟随客户端
+            lang = nil
+        end
+        addon.ApplyLocale(lang or addon.GetClientLocale())
+    end
+
     return DoctorLootDB
 end
 
@@ -179,7 +313,7 @@ frame:SetScript("OnEvent", function(self, event, arg1)
 
         -- Print welcome
         local L = addon.L
-        print("|cff00ccff[大饼博士]|r " .. L["SLASH_HELP"])
+        print(addon.PREFIX .. L["SLASH_HELP"])
 
         self:UnregisterEvent("PLAYER_LOGIN")
     end
@@ -209,14 +343,14 @@ SlashCmdList["DOCTORLOOT"] = function(msg)
     elseif msg == "test" then
         addon.testMode = not addon.testMode
         if addon.testMode then
-            print("|cffFFFF00[大饼博士]|r " .. L["TEST_ON"])
+            print(addon.PREFIX_WARN .. L["TEST_ON"])
         else
-            print("|cff00ccff[大饼博士]|r " .. L["TEST_OFF"])
+            print(addon.PREFIX .. L["TEST_OFF"])
         end
 
     elseif msg == "reload" or msg == "rescan" or msg == "rebuild" then
         -- 重新抓取本版本的装备数据（地下城 + 团队副本）
-        print("|cff00ccff[大饼博士]|r " .. L["RESCAN_STARTED"])
+        print(addon.PREFIX .. L["RESCAN_STARTED"])
         if addon.RebuildPool then
             addon:RebuildPool("slash")
         else
@@ -226,11 +360,17 @@ SlashCmdList["DOCTORLOOT"] = function(msg)
     elseif msg == "spec" or msg == "specs" then
         -- 重新从冒险指南标记"哪些专精能拿哪些装备"（专精筛选的唯一数据来源）
         if addon.specScanRunning then
-            print("|cff00ccff[大饼博士]|r " .. (L["SPEC_SCAN_RUNNING"] or "专精标记正在扫描，请稍候…"))
+            print(addon.PREFIX .. L["SPEC_SCAN_RUNNING"])
         elseif addon.StartSpecLootScan then
-            print("|cff00ccff[大饼博士]|r " .. (L["SPEC_SCAN_START"] or "开始从冒险指南标记专精掉落…"))
+            print(addon.PREFIX .. L["SPEC_SCAN_START"])
             addon:StartSpecLootScan(true)
         end
+
+    elseif msg == "zh" or msg == "cn" or msg == "chinese" then
+        addon:SetLanguage("zhCN")
+
+    elseif msg == "en" or msg == "english" then
+        addon:SetLanguage("enUS")
 
     elseif msg == "roll" or msg == "rolls" then
         if addon.PrintRollHistory then addon:PrintRollHistory() end
@@ -240,15 +380,17 @@ SlashCmdList["DOCTORLOOT"] = function(msg)
         if addon.ImportSimcBonusRolls then addon:ImportSimcBonusRolls() end
 
     elseif msg == "help" then
-        print("|cff00ccff[大饼博士]|r " .. L["SLASH_HELP"])
+        print(addon.PREFIX .. L["SLASH_HELP"])
         print("  /dl watch    - " .. L["SLASH_WATCH"])
         print("  /dl raid     - " .. L["TAB_RAID"])
         print("  /dl settings - " .. L["SLASH_SETTINGS"])
         print("  /dl icon     - " .. L["SLASH_ICON"])
         print("  /dl reload   - " .. L["SLASH_RELOAD"])
-        print("  /dl spec     - 重新标记各专精的掉落（专精筛选用）")
-        print("  /dl roll     - ROLL 币记录")
-        print("  /dl roll import - 从 SimulationCraft 补投币记录")
+        print("  /dl spec     - " .. L["SLASH_SPEC"])
+        print("  /dl roll     - " .. L["SLASH_ROLL"])
+        print("  /dl roll import - " .. L["SLASH_ROLL_IMPORT"])
+        print("  /dl zh       - " .. L["LANG_NAME_ZH"])
+        print("  /dl en       - " .. L["LANG_NAME_EN"])
         print("  /dl test     - " .. L["SLASH_TEST"])
         print("  /dl debug    - " .. L["SLASH_DEBUG"])
 
@@ -283,6 +425,9 @@ function addon:AddToWatchlist(itemID, dungeonName, bossName, extra)
         slotKey = extra.slotKey,
         ilvl = extra.ilvl,
         name = extra.name,
+        -- 副本 / 首领 id：换客户端语言后靠它们重新取名字
+        journalID = extra.journalID,
+        encounterID = extra.encounterID,
     }
     if self.RefreshWatchlistTab then
         self:RefreshWatchlistTab()
@@ -295,6 +440,36 @@ function addon:RemoveFromWatchlist(itemID)
     if self.RefreshWatchlistTab then
         self:RefreshWatchlistTab()
     end
+end
+
+--------------------------------------------------------------
+-- 界面语言（设置页 / /dl zh / /dl en）
+--
+--   切换是**即时**的：文案表原地换掉，主界面整体重建一次。
+--   注意：只影响插件自己的文字；物品名/副本名/首领名跟随客户端语言。
+--------------------------------------------------------------
+function addon:GetLanguage()
+    return self.lang or self.GetClientLocale()
+end
+
+function addon:SetLanguage(code)
+    if not self.IsLanguageAvailable(code) then return false end
+    if self:GetLanguage() == code and self.lang == code then return true end
+
+    self.ApplyLocale(code)
+    if self.db then self.db.lang = code end
+
+    -- 主界面重建（UI.lua 提供）；失败也不能让语言切换本身崩掉
+    if self.RebuildUIForLanguage then
+        local ok, err = pcall(function() self:RebuildUIForLanguage() end)
+        if not ok and self.Print then
+            print(self.PREFIX_WARN .. tostring(err))
+        end
+    end
+
+    local nameKey = (code == "zhCN") and "LANG_NAME_ZH" or "LANG_NAME_EN"
+    print(self.PREFIX .. string.format(addon.L["LANG_SWITCHED"], addon.L[nameKey]))
+    return true
 end
 
 --------------------------------------------------------------

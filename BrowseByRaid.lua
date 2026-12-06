@@ -57,20 +57,7 @@ local function RaidDisplayName(journalID)
         return name
     end
     -- 手册还没就绪：先给个可读占位，等 UI 刷新时还会再取一次
-    return "团队副本 " .. tostring(journalID)
-end
-
-local function EnumerateRaidWhitelist()
-    local raids = {}
-    for _, def in ipairs(addon.CURRENT_RAIDS or {}) do
-        raids[#raids + 1] = {
-            journalID = def.journalID,
-            mapID     = def.mapID,
-            name      = RaidDisplayName(def.journalID),
-            whitelisted = true,
-        }
-    end
-    return raids
+    return string.format(L["RAID_PLACEHOLDER"], tostring(journalID))
 end
 
 -- 兜底：只枚举"最后一层"（当前资料片），不再跨资料片全量扫描
@@ -116,6 +103,68 @@ local RAID_DIFFICULTY_ATTEMPTS = {
     (Enum and Enum.Difficulty and Enum.Difficulty.Heroic) or 15,
     (Enum and Enum.Difficulty and Enum.Difficulty.Normal) or 14,
 }
+
+--------------------------------------------------------------
+-- 本轮"当前团本"名单
+--
+--   ① 静态白名单（Data.lua 的 CURRENT_RAIDS）优先，决定显示顺序；
+--   ② 再自动追加"当前资料片层里比白名单更新的团本" —— 游戏更新加了新团本
+--      时，即使没更新插件也能自己发现（EJ 的 instanceID 在同一资料片内
+--      按开放顺序递增，新团本一定比白名单里最新的大）；
+--   ③ 白名单整个都选不中（大版本换了 ID）→ 退回整层枚举，至少不会没数据。
+--------------------------------------------------------------
+local function RaidNameIfExists(journalID)
+    if not journalID then return nil end
+    local name = addon.SafeCall(EJ_GetInstanceInfo, journalID)
+    if type(name) == "string" and name ~= "" and not addon.IsSecret(name) then
+        return name
+    end
+    return nil
+end
+
+local function ResolveCurrentRaids()
+    local raids, seen = {}, {}
+    local maxWhitelist, namedCount, whitelistTotal = 0, 0, 0
+
+    for _, def in ipairs(addon.RAID_WHITELIST or {}) do
+        local jid = def.journalID
+        if jid then
+            whitelistTotal = whitelistTotal + 1
+            if jid > maxWhitelist then maxWhitelist = jid end
+            local name = RaidNameIfExists(jid)
+            if name then
+                namedCount = namedCount + 1
+                if not seen[jid] then
+                    seen[jid] = true
+                    raids[#raids + 1] = {
+                        journalID = jid, mapID = def.mapID, name = name, whitelisted = true,
+                    }
+                end
+            end
+        end
+    end
+
+    -- 白名单一个名字都读不出来：手册还没就绪，这时候枚举出来的东西不可信
+    -- （会把整个资料片的团本都当成"当前版本"）。直接放弃这一轮，等下次重试。
+    if whitelistTotal > 0 and namedCount == 0 then return nil end
+
+    local discovered = EnumerateLatestTierRaids()
+    local whitelistMiss = (#raids == 0 and whitelistTotal == 0)
+    local discoveredCount = 0
+
+    for _, raid in ipairs(discovered) do
+        local take = not seen[raid.journalID]
+            and not IsWorldBossInstance(raid.name)
+            and (whitelistMiss or raid.journalID > maxWhitelist)
+        if take then
+            seen[raid.journalID] = true
+            raids[#raids + 1] = raid
+            discoveredCount = discoveredCount + 1
+        end
+    end
+
+    return raids, discoveredCount, whitelistMiss
+end
 
 local raidSeen = {}   -- [itemID] = true
 
@@ -177,6 +226,7 @@ local function CollectRaidBossLoot(raidName, journalID, encounterID, bossName, s
     local missTolerance = addon.LOOT_INDEX_MISS_TOLERANCE or 8
     local missStreak = 0
     local read = 0
+    local tokenSlots = {}   -- 这个首领掉的兑换物对应哪些部位
     for idx = 1, MAX_LOOT_PER_ENCOUNTER do
         local info = addon.SafeCall(GetLootInfoByIndex, idx)
         if type(info) ~= "table" or not info.itemID then
@@ -202,6 +252,38 @@ local function CollectRaidBossLoot(raidName, journalID, encounterID, bossName, s
                 if AddRaidEntry(entry) then
                     AddBossEntry(entry)
                     read = read + 1
+                    if entry.isToken and addon.TierSlotForToken then
+                        local slotKey = addon.TierSlotForToken(info.itemID)
+                        if slotKey and slotKey ~= "ANY" then
+                            tokenSlots[slotKey] = true
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 12.x 的 EJ 只列"兑换物"，换出来的成品部件（有属性、有装等）
+    -- 根本不在任何首领的掉落表里。按这个首领掉的代币部位把 13 个职业的
+    -- 套装部件补进来，团本页签能查属性，属性页签也能筛到套装。
+    if next(tokenSlots) and addon.BuildTierPieceEntries then
+        local enc = {
+            dungeonName   = raidName,
+            encounterName = bossName,
+            instanceID    = journalID,
+            journalID     = journalID,
+            encounterID   = encounterID,
+            specID        = specID,
+            bossIndex     = bossIndex,
+            raidMode      = true,
+        }
+        for slotKey in pairs(tokenSlots) do
+            local pieces = addon:BuildTierPieceEntries(slotKey, enc)
+            for _, piece in ipairs(pieces or {}) do
+                piece.bossIndex = piece.bossIndex or bossIndex
+                if AddRaidEntry(piece) then
+                    AddBossEntry(piece)
+                    read = read + 1
                 end
             end
         end
@@ -215,27 +297,22 @@ function addon:ScanRaidJournal()
     -- 扫描期间接管副本手册：抓完把浏览位置还给冒险指南
     if self.BeginEJQuiet then self:BeginEJQuiet() end
 
-    -- 当前版本 3 个团本（白名单）。一个都选不中说明版本换血了、
-    -- 静态 ID 已过期 —— 这时退回"最后一层"枚举，至少不会彻底没数据。
-    local raids = EnumerateRaidWhitelist()
-    local whitelistHit = false
-    for _, raid in ipairs(raids) do
-        if addon.SelectJournalInstance(raid.journalID) then
-            whitelistHit = true
-            break
-        end
+    -- 当前版本的团本名单：白名单 + 自动发现（见 ResolveCurrentRaids）
+    local raids, discoveredCount, whitelistMiss = ResolveCurrentRaids()
+    if not raids or #raids == 0 then
+        -- nil = 手册还没就绪（不是"没有团本"）：这一轮先不扫，等下次重试
+        if self.EndEJQuiet then self:EndEJQuiet() end
+        return 0
     end
-    if not whitelistHit then
-        local fallback = EnumerateLatestTierRaids()
-        if #fallback > 0 then
-            raids = fallback
-            print("|cff00ccff[大饼博士]|r 当前版本团本白名单未命中，已回退到当前资料片枚举"
-                .. "（下次版本更新请更新 Data.lua 的 CURRENT_RAIDS）")
-        else
-            if self.EndEJQuiet then self:EndEJQuiet() end
-            return 0
-        end
+    if whitelistMiss then
+        print(addon.PREFIX .. L["RAID_WHITELIST_MISS"])
+    elseif discoveredCount > 0 then
+        print(string.format(addon.PREFIX .. L["RAID_DISCOVERED"], discoveredCount))
     end
+
+    -- 登记本轮范围：CommitPool / IsCurrentRaid 要认这些团本，
+    -- 否则新发现的团本装备会被"范围过滤"挡在池子外。
+    if addon.SetCurrentScope then addon.SetCurrentScope({ raids = raids }) end
 
     addon.raidInstances = {}
     addon.raidLoot = {}
@@ -291,10 +368,11 @@ function addon:ScanRaidJournal()
                 }
             else
                 addon.raidExcluded[#addon.raidExcluded + 1] =
-                    raid.name .. (IsWorldBossInstance(raid.name) and "(野外首领)" or "(无掉落)")
+                    raid.name .. (IsWorldBossInstance(raid.name)
+                        and L["RAID_EXCL_WORLD_BOSS"] or L["RAID_EXCL_NO_LOOT"])
             end
         else
-            addon.raidExcluded[#addon.raidExcluded + 1] = raid.name .. "(手册选不中)"
+            addon.raidExcluded[#addon.raidExcluded + 1] = raid.name .. L["RAID_EXCL_NOT_IN_JOURNAL"]
         end
     end
 
@@ -350,7 +428,8 @@ function addon:RebuildRaidFromPool()
             if not instSeen[ji] then
                 instSeen[ji] = {
                     journalID = ji,
-                    name      = entry.dungeonName or ("Raid " .. tostring(ji)),
+                    name      = entry.dungeonName ~= "" and entry.dungeonName
+                                    or string.format(L["RAID_PLACEHOLDER"], tostring(ji)),
                     bossCount = 0,
                 }
                 self.raidInstances[#self.raidInstances + 1] = instSeen[ji]
@@ -404,8 +483,10 @@ end
 --------------------------------------------------------------
 -- 缓存
 --------------------------------------------------------------
-addon.RAID_CACHE_VERSION = "12.1.5-raid-v4"   -- v3：只缓存当前版本 3 个团本
+addon.RAID_CACHE_VERSION = "12.1.5-raid-v7"   -- v3：只缓存当前版本 3 个团本
                                               -- v4：带上套装兑换物与首领序号
+                                              -- v5：带上 isTierPiece（否则重载后分区失效）
+                                              -- v6：套装部件按神话 6/6（334）缓存
 
 local function CacheKey()
     return "raid-" .. tostring(addon.currentClassID or 0) .. "-" .. tostring(addon.currentSpecID or 0)
@@ -424,7 +505,8 @@ function addon:SaveRaidCache()
             stats = e.stats, rawStats = e.rawStats, ilvl = e.ilvl,
             dungeonName = e.dungeonName, bossName = e.bossName,
             instanceID = e.instanceID, journalID = e.journalID, encounterID = e.encounterID,
-            isToken = e.isToken, bossIndex = e.bossIndex,
+            isToken = e.isToken, isTierPiece = e.isTierPiece,
+            bossIndex = e.bossIndex,
         }
     end
 
@@ -465,7 +547,8 @@ function addon:LoadRaidCache()
                 ilvl = ci.ilvl or 0, dungeonName = ci.dungeonName or "",
                 bossName = ci.bossName or "", instanceID = ci.instanceID or 0,
                 journalID = journalID, encounterID = ci.encounterID or 0,
-                isToken = ci.isToken, bossIndex = ci.bossIndex,
+                isToken = ci.isToken, isTierPiece = ci.isTierPiece,
+                bossIndex = ci.bossIndex,
                 isRaid = true, myth = false,
             }
             AddRaidEntry(entry)
@@ -475,7 +558,8 @@ function addon:LoadRaidCache()
                 seenRaid[entry.journalID] = true
                 self.raidInstances[#self.raidInstances + 1] = {
                     journalID = entry.journalID,
-                    name = entry.dungeonName ~= "" and entry.dungeonName or ("Raid " .. entry.journalID),
+                    name = entry.dungeonName ~= "" and entry.dungeonName
+                        or string.format(L["RAID_PLACEHOLDER"], tostring(entry.journalID)),
                     bossCount = 0,
                 }
             end
@@ -539,7 +623,7 @@ function addon:EnsureRaidData(force)
             if addon.StartDataAutoFill then addon:StartDataAutoFill() end
         elseif not ok then
             addon.raidDataBuilt = false
-            print("|cff00ccff[大饼博士]|r 团队副本数据读取失败：" .. tostring(count))
+            print(string.format(addon.PREFIX .. L["RAID_SCAN_FAILED"], tostring(count)))
         end
 
         if addon.RefreshRaidTab then addon:RefreshRaidTab() end
@@ -807,8 +891,87 @@ function addon:RefreshRaidTab()
         if (a.bossName or "") ~= (b.bossName or "") then
             return (a.bossName or "") < (b.bossName or "")
         end
+        -- 兑换后才存在的套装部件永远排在首领真实掉落之后
+        local ta, tb = a.isTierPiece and 1 or 0, b.isTierPiece and 1 or 0
+        if ta ~= tb then return ta < tb end
         return (a.itemID or 0) < (b.itemID or 0)
     end)
 
-    self:PopulateScrollList(scrollFrame, entries)
+    self:PopulateScrollList(scrollFrame, self:BuildRaidRows(entries))
 end
+
+--------------------------------------------------------------
+-- 团本列表行构建
+--
+--   结构（一次看多个首领时）：
+--     首领标题
+--     ├ 这个首领的可掉落装备（含兑换物）
+--     └ 这个首领的套装成品部件（名字后面带黄色"（套装部件 · 需兑换）"）
+--
+--   硬性保证：
+--     ① 每个首领分组内部**显式分两段**（normals / tiers），不依赖排序结果 ——
+--        排序一旦有闪失，普通装备就会跑到套装部件后面；
+--     ② 每个首领前面立一个标题，避免上一个首领的套装部件和下一个首领的
+--        普通掉落连成一片；
+--     ③ 套装部件不再插分割线：靠名字后缀就能一眼认出，列表更紧凑。
+--   entries 必须已按 副本 → 首领 排好序（同一首领的条目连续）。
+--------------------------------------------------------------
+function addon:BuildRaidRows(entries)
+    local list = {}
+    if type(entries) ~= "table" or #entries == 0 then return list end
+
+    -- 先看这份列表里有几个分组 / 几个团本，决定要不要标题、标题带不带副本名
+    local groupCount, raidCount = 0, 0
+    do
+        local gj, gb, raids = nil, nil, {}
+        for _, e in ipairs(entries) do
+            local ji, bn = e.journalID or 0, e.bossName or ""
+            if ji ~= gj or bn ~= gb then
+                groupCount = groupCount + 1
+                gj, gb = ji, bn
+            end
+            if not raids[ji] then raids[ji] = true; raidCount = raidCount + 1 end
+        end
+    end
+    local showHeaders = groupCount > 1
+
+    local noBossLabel = L["RAID_NO_BOSS"] or "其他掉落"
+    local i = 1
+    while i <= #entries do
+        local entry = entries[i]
+        local ji = entry.journalID or 0
+        local bn = entry.bossName or ""
+        local j = i
+        while j + 1 <= #entries
+            and (entries[j + 1].journalID or 0) == ji
+            and (entries[j + 1].bossName or "") == bn do
+            j = j + 1
+        end
+
+        local normals, tiers = {}, {}
+        for k = i, j do
+            if entries[k].isTierPiece then
+                tiers[#tiers + 1] = entries[k]
+            else
+                normals[#normals + 1] = entries[k]
+            end
+        end
+
+        if showHeaders then
+            list[#list + 1] = {
+                __header = true,
+                label = (bn ~= "" and bn) or noBossLabel,
+                hint  = (raidCount > 1 and entry.dungeonName) or nil,
+            }
+        end
+
+        for _, e in ipairs(normals) do list[#list + 1] = e end
+        for _, e in ipairs(tiers) do list[#list + 1] = e end
+
+        i = j + 1
+    end
+    return list
+end
+
+-- 旧名字保留（历史调用 / 测试脚本还在用）
+addon.BuildRaidRowsWithDividers = addon.BuildRaidRows

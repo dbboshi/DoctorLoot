@@ -131,6 +131,7 @@ function addon:SpecLootFresh()
     if type(store) ~= "table" or type(store.bits) ~= "table" then return false end
     if store.valid == false then return false end
     if store.ver ~= addon.SPEC_LOOT_FORMAT then return false end
+    if store.addonVer ~= addon.version then return false end
     if store.stamp ~= addon.GetGameStamp() then return false end
 
     local order = addon.BuildSpecTable()
@@ -339,8 +340,9 @@ function addon:StartSpecLootScan(force)
 
         if type(db) == "table" and not keepOld then
             db.specLoot = {
-                ver   = addon.SPEC_LOOT_FORMAT,
-                stamp = addon.GetGameStamp(),
+                ver      = addon.SPEC_LOOT_FORMAT,
+                addonVer = addon.version,    -- 插件版本变了就重扫（专精位定义可能改了）
+                stamp    = addon.GetGameStamp(),
                 time  = time(),
                 order = (function()
                     local t = {}
@@ -357,16 +359,16 @@ function addon:StartSpecLootScan(force)
 
         if valid then
             print(string.format(
-                "|cff00ccff[大饼博士]|r " .. (L["SPEC_SCAN_DONE"]
+                addon.PREFIX .. (L["SPEC_SCAN_DONE"]
                     or "专精掉落标记完成：%d 个专精 / %d 件装备（单专精专属 %d 件 / 多专精共用 %d 件）"),
                 #order, unionCount, exclusive, multiCount))
         elseif self.specScanIncomplete then
             -- 数据不全（不是接口不生效）：稍后重试，期间继续用主属性推断
             self.specScanFailed = true
-            print("|cff00ccff[大饼博士]|r " .. (L["SPEC_SCAN_INCOMPLETE"]
+            print(addon.PREFIX .. (L["SPEC_SCAN_INCOMPLETE"]
                 or "专精标记不完整：部分专精没读到掉落（冒险指南还在加载），稍后自动重试"))
         else
-            print("|cff00ccff[大饼博士]|r " .. (L["SPEC_SCAN_INVALID"]
+            print(addon.PREFIX .. (L["SPEC_SCAN_INVALID"]
                 or "专精掉落标记无效：冒险指南没有按专精过滤，已退回主属性推断"))
         end
 
@@ -385,7 +387,7 @@ function addon:StartSpecLootScan(force)
         if not ok then
             Restore()
             addon.specScanFailed = true
-            print("|cff00ccff[大饼博士]|r " .. string.format(
+            print(addon.PREFIX .. string.format(
                 L["SPEC_SCAN_ERROR"] or "专精标记扫描出错：%s", tostring(err)))
         end
     end
@@ -433,7 +435,7 @@ function addon:StartSpecLootScan(force)
                     -- 一个本都读不到（手册没就绪）：本轮作废，别再往下跑
                     Restore()
                     self.specScanFailed = true
-                    print("|cff00ccff[大饼博士]|r " .. (L["SPEC_SCAN_FAILED"]
+                    print(addon.PREFIX .. (L["SPEC_SCAN_FAILED"]
                         or "专精掉落扫描失败：冒险指南还没有数据，稍后会自动重试"))
                     return
                 end
@@ -452,7 +454,7 @@ function addon:StartSpecLootScan(force)
             local done = addon.specScanProgress or 0
             if done > 0 and done % 8 == 0 and done ~= lastTick then
                 lastTick = done
-                print(string.format("|cff00ccff[大饼博士]|r " ..
+                print(string.format(addon.PREFIX ..
                     (L["SPEC_SCAN_PROGRESS"] or "正在标记专精掉落… %d / %d"),
                     done, #order))
             end

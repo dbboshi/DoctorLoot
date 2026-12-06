@@ -180,5 +180,5 @@ function addon:ToggleMinimapButton()
         if db.hide then self.minimapButton:Hide() else self.minimapButton:Show() end
     end
 
-    print("|cff00ccff[大饼博士]|r " .. (db.hide and L["MINIMAP_HIDDEN"] or L["MINIMAP_SHOWN"]))
+    print(addon.PREFIX .. (db.hide and L["MINIMAP_HIDDEN"] or L["MINIMAP_SHOWN"]))
 end

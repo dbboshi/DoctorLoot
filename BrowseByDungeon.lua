@@ -65,6 +65,32 @@ end
 --------------------------------------------------------------
 -- Rebuild sidebar dungeon buttons
 --------------------------------------------------------------
+local function EnsureSidebarButton(sidebar, index)
+    local btn = sidebar.buttons[index]
+    if btn then return btn end
+
+    btn = CreateFrame("Button", nil, sidebar.scrollChild)
+    btn:SetSize(148, 28)
+    addon:StyleListButton(btn)
+
+    btn.text = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    btn.text:SetPoint("LEFT", btn, "LEFT", 8, 0)
+    btn.text:SetPoint("RIGHT", btn, "RIGHT", -4, 0)
+    btn.text:SetJustifyH("LEFT")
+    btn.text:SetWordWrap(false)
+    btn.text:SetTextColor(addon.UI_COLORS.textGold[1], addon.UI_COLORS.textGold[2], addon.UI_COLORS.textGold[3])
+
+    addon:ForwardMouseWheel(btn, sidebar.scrollFrame)
+
+    btn:SetScript("OnClick", function(self)
+        selectedInstanceID = self.instanceID
+        addon:RefreshDungeonTab()
+    end)
+
+    sidebar.buttons[index] = btn
+    return btn
+end
+
 local function RebuildDungeonSidebar()
     local sidebar = dungeonFrame.sidebar
     if not sidebar then return end
@@ -75,43 +101,28 @@ local function RebuildDungeonSidebar()
     end
 
     local dungeons = addon.dungeons or {}
-    scrollChild:SetHeight(#dungeons * 30 + 4)
+    local rowCount = #dungeons + 1   -- 第一项留给"全部地下城"
+    scrollChild:SetHeight(rowCount * 30 + 4)
+
+    -- 第一项：全部地下城。instanceID = nil 表示"不做副本过滤"，
+    -- 数据层 FilterByDungeon(nil) 会返回整个 allLoot。
+    local allBtn = EnsureSidebarButton(sidebar, 1)
+    allBtn:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 0, -2)
+    allBtn:SetSize(scrollChild:GetWidth() or 148, 28)
+    allBtn.instanceID = nil
+    allBtn.text:SetText(L["ALL_DUNGEONS"] or "全部地下城")
+    allBtn:Show()
 
     for i, dg in ipairs(dungeons) do
-        local btn = sidebar.buttons[i]
-        if not btn then
-            btn = CreateFrame("Button", nil, scrollChild)
-            btn:SetSize(148, 28)
-            addon:StyleListButton(btn)
-
-            btn.text = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-            btn.text:SetPoint("LEFT", btn, "LEFT", 8, 0)
-            btn.text:SetPoint("RIGHT", btn, "RIGHT", -4, 0)
-            btn.text:SetJustifyH("LEFT")
-            btn.text:SetWordWrap(false)
-            btn.text:SetTextColor(addon.UI_COLORS.textGold[1], addon.UI_COLORS.textGold[2], addon.UI_COLORS.textGold[3])
-
-            addon:ForwardMouseWheel(btn, sideScroll)
-
-            btn:SetScript("OnClick", function(self)
-                selectedInstanceID = self.instanceID
-                addon:RefreshDungeonTab()
-            end)
-
-            sidebar.buttons[i] = btn
-        end
-
-        btn:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 0, -(i - 1) * 30 - 2)
+        local index = i + 1
+        local btn = EnsureSidebarButton(sidebar, index)
+        btn:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 0, -(index - 1) * 30 - 2)
         btn:SetSize(scrollChild:GetWidth() or 148, 28)
         btn.instanceID = dg.instanceID
         btn.text:SetText(dg.name)
         btn:Show()
-
-        -- Select first dungeon by default
-        if i == 1 and not selectedInstanceID then
-            selectedInstanceID = dg.instanceID
-        end
     end
+    -- selectedInstanceID 为 nil 时即"全部地下城"，是默认选中项
 end
 
 --------------------------------------------------------------
@@ -134,7 +145,7 @@ function addon:RefreshDungeonTab()
         end
     end
 
-    if not self:IsDataReady() or not selectedInstanceID then
+    if not self:IsDataReady() then
         self:PopulateScrollList(scrollFrame, {})
         return
     end

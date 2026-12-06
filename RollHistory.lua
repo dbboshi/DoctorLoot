@@ -217,7 +217,7 @@ function addon:GetRollPoolLabel(poolID)
             if type(rec) == "table" and rec.label then return rec.label end
         end
     end
-    return "池 " .. tostring(poolID)
+    return string.format(L["ROLL_POOL_PREFIX"], tostring(poolID))
 end
 
 --------------------------------------------------------------
@@ -335,7 +335,7 @@ function addon:RecordRollItem(itemID, source, when, poolID)
         -- 新记录时给一句反馈（手动标记由调用方提示）
         if source ~= "manual" then
             local name = (addon.ResolveItemName and addon.ResolveItemName(itemID)) or tostring(itemID)
-            print("|cff00ccff[大饼博士]|r " .. string.format(L["ROLL_RECORDED"], name))
+            print(addon.PREFIX .. string.format(L["ROLL_RECORDED"], name))
         end
     end
 
@@ -364,10 +364,10 @@ function addon:ToggleRollMark(itemID)
 
     if addon:HasRolledItem(itemID) then
         addon:RemoveRollItem(itemID)
-        print("|cff00ccff[大饼博士]|r " .. string.format(L["ROLL_MARK_REMOVED"], name))
+        print(addon.PREFIX .. string.format(L["ROLL_MARK_REMOVED"], name))
     else
         addon:RecordRollItem(itemID, "manual")
-        print("|cff00ccff[大饼博士]|r " .. string.format(L["ROLL_MARK_ADDED"], name))
+        print(addon.PREFIX .. string.format(L["ROLL_MARK_ADDED"], name))
     end
     addon:RefreshRollBadges()
 end
@@ -378,7 +378,7 @@ function addon:ClearRollHistory()
     addon.db.rollPools = {}
     self:RefreshRollBadges()
     if self.RefreshSettingsTab then self:RefreshSettingsTab() end
-    print("|cff00ccff[大饼博士]|r " .. L["ROLL_RECORD_CLEARED"])
+    print(addon.PREFIX .. L["ROLL_RECORD_CLEARED"])
 end
 
 --------------------------------------------------------------
@@ -398,7 +398,7 @@ function addon:OnBonusRollItem(itemID)
         local label = self:GetRollPoolLabel(poolID)
         local n = self:ResetRollPool(poolID)
         if n > 0 then
-            print("|cff00ccff[大饼博士]|r " ..
+            print(addon.PREFIX ..
                 string.format(L["ROLL_POOL_RESET"] or "ROLL 币池已抽完一轮，标记已重置：%s", label))
         end
         if self.RefreshRollBadges then self:RefreshRollBadges() end
@@ -417,7 +417,7 @@ function addon:ImportSimcBonusRolls()
     local rolls = data and data.bonusRolls
 
     if type(rolls) ~= "table" or #rolls == 0 then
-        print("|cff00ccff[大饼博士]|r " .. (L["ROLL_SIMC_NONE"] or "没有找到 SimulationCraft 的投币记录"))
+        print(addon.PREFIX .. (L["ROLL_SIMC_NONE"] or "没有找到 SimulationCraft 的投币记录"))
         return 0
     end
 
@@ -429,7 +429,7 @@ function addon:ImportSimcBonusRolls()
         end
     end
 
-    print("|cff00ccff[大饼博士]|r " ..
+    print(addon.PREFIX ..
         string.format(L["ROLL_SIMC_IMPORT"] or "已从 SimulationCraft 导入 %d 条投币记录", added))
     if self.RefreshRollBadges then self:RefreshRollBadges() end
     return added
@@ -531,29 +531,28 @@ function addon:PrintRollHistory()
     end
     table.sort(poolIDs)
 
-    print(string.format("|cff00ccff[大饼博士]|r ROLL 币池：%d 个池 / %d 件（货币 ID: %s）",
-        #poolIDs, itemCount, tostring(db.rollCurrencyID or "未知")))
+    print(string.format(L["ROLL_DBG_HEADER"], L["PREFIX"],
+        #poolIDs, itemCount, tostring(db.rollCurrencyID or L["ROLL_DBG_UNKNOWN"])))
 
     if itemCount == 0 then
-        print("  还没有记录。投币出结果后会自动写入；也可 Ctrl+右键 手动标记，"
-            .. "或 /dl roll import 从 SimulationCraft 补历史。")
+        print(L["ROLL_DBG_EMPTY"])
         return
     end
 
     for _, poolID in ipairs(poolIDs) do
         local used, total = self:GetRollPoolProgress(poolID)
-        print(string.format("  %s（池 %s）  %d / %d",
+        print(string.format(L["ROLL_DBG_LINE"],
             self:GetRollPoolLabel(poolID), tostring(poolID), used, total))
 
         local shown = 0
         for itemID in pairs(pools[poolID]) do
             if shown >= 6 then
-                print("      ……")
+                print(L["ROLL_DBG_MORE"])
                 break
             end
             shown = shown + 1
             local name = (addon.ResolveItemName and addon.ResolveItemName(itemID)) or tostring(itemID)
-            print(string.format("      - %s (#%d)", name, itemID))
+            print(string.format(L["ROLL_DBG_ITEM"], name, itemID))
         end
     end
 
@@ -564,6 +563,6 @@ function addon:PrintRollHistory()
         if not pid or not pools[pid] then orphans = orphans + 1 end
     end
     if orphans > 0 then
-        print(string.format("  未归池的记录: %d 件（旧版数据，仍会显示骰子）", orphans))
+        print(string.format(L["ROLL_DBG_ORPHANS"], orphans))
     end
 end

@@ -57,8 +57,37 @@ end
 --------------------------------------------------------------
 local mainFrame
 
+-- 界面代数：切换语言时整个主界面会重建一次，重建出来的框架必须换名字，
+-- 否则会和上一代重名（同名框架在客户端里是全局变量，容易互相干扰）。
+local uiGeneration = 0
+
+-- 给带全局名的子框架起名：第一代用原名，之后加后缀
+function addon.UIName(base)
+    if uiGeneration <= 1 then return base end
+    return base .. "_" .. tostring(uiGeneration)
+end
+
+-- 顶栏语言按钮的高亮：每次重建主界面时按当前 addon.lang 重刷一遍
+local function RefreshLangButtons(f)
+    if not f or not f.langBtns then return end
+    local cur = addon:GetLanguage()
+    for code, btn in pairs(f.langBtns) do
+        local label = (code == "zhCN") and L["LANG_NAME_ZH"] or L["LANG_SHORT_EN"]
+        local color = (code == cur) and "|cffffd100" or "|cff9d9d9d"
+        btn:SetText(color .. label .. "|r")
+    end
+end
+
 local function CreateMainFrame()
-    local f = CreateFrame("Frame", "DoctorLootMainFrame", UIParent, "BackdropTemplate")
+    uiGeneration = uiGeneration + 1
+    addon.uiGeneration = uiGeneration
+    local frameName = (uiGeneration <= 1) and "DoctorLootMainFrame"
+        or ("DoctorLootMainFrame_" .. tostring(uiGeneration))
+    local f = CreateFrame("Frame", frameName, UIParent, "BackdropTemplate")
+    if uiGeneration > 1 then
+        -- UISpecialFrames / 其它按名字查找的地方一律还认 DoctorLootMainFrame
+        _G["DoctorLootMainFrame"] = f
+    end
     f:SetSize(FRAME_WIDTH, FRAME_HEIGHT)
     f:SetPoint("CENTER")
     f:SetMovable(true)
@@ -160,6 +189,31 @@ local function CreateMainFrame()
     f.navArea = CreateFrame("Frame", nil, f.header)
     f.navArea:SetSize(206, 24)
     f.navArea:SetPoint("RIGHT", f.header, "RIGHT", -34, 0)
+
+    -- 紧挨职业选择左侧：界面语言切换（中文 / EN）
+    -- 按钮放在 header 里，重建主界面时会一并重建；不用像设置页那样单独刷新。
+    f.langBtns = {}
+    local langAnchor = f.navArea
+    for _, code in ipairs({ "enUS", "zhCN" }) do
+        local langCode = code   -- Lua 5.1：循环变量会被复用，闭包必须自己留一份
+        local btn = CreateFrame("Button", nil, f.header, "UIPanelButtonTemplate")
+        btn:SetSize(52, 24)
+        btn:SetPoint("RIGHT", langAnchor, "LEFT", -6, 0)
+        btn:SetScript("OnClick", function() addon:SetLanguage(langCode) end)
+        btn:SetScript("OnEnter", function(self)
+            if not GameTooltip then return end
+            GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+            GameTooltip:SetText(L["SETTINGS_LANGUAGE"], 1, 0.90, 0.60)
+            GameTooltip:AddLine(L["SETTINGS_LANGUAGE_DESC"], 0.82, 0.82, 0.86, true)
+            GameTooltip:Show()
+        end)
+        btn:SetScript("OnLeave", function()
+            if GameTooltip then GameTooltip:Hide() end
+        end)
+        f.langBtns[code] = btn
+        langAnchor = btn
+    end
+    RefreshLangButtons(f)
 
     f.tabs = {}
     f.tabFrames = {}
@@ -425,7 +479,7 @@ local function DeselectTabVisual(tab)
 end
 
 local function CreateTab(parent, index, text)
-    local tab = CreateFrame("Button", "DoctorLootTab" .. index, parent.tabContainer)
+    local tab = CreateFrame("Button", addon.UIName("DoctorLootTab" .. index), parent.tabContainer)
     tab:SetID(index)
     tab:SetSize(TAB_WIDTH, TAB_HEIGHT)
 
@@ -716,6 +770,30 @@ function addon:CreateScrollableList(parent)
 end
 
 --------------------------------------------------------------
+-- 套装部件悬浮链接：按"当前查看的专精"实时构造。
+--
+-- 12.1 的 2/4 件套效果是**按专精区分**的：同一件套装，武器战/狂战/防战
+-- 看到的效果文字完全不同，客户端靠 item link 里的 specID 决定显示哪一套。
+-- 装备池里的套装链接是扫描时缓存的（specID 定死在那一刻），如果直接拿它
+-- SetHyperlink，切到别的职业/专精后 tooltip 里就会显示错的套装效果。
+--
+-- 这里跟 KeystoneLoot 的做法对齐：每次展示都重新按当前专精生成链接。
+-- 只对套装部件生效；普通装备沿用缓存链接（它们的属性与专精无关）。
+--------------------------------------------------------------
+function addon:ResolveRowHyperlink(row)
+    local itemID = row.itemID
+    local link = row.itemLink
+    if itemID and row.isTierPiece and addon.BuildMythLink then
+        local spec = addon.currentSpecID
+        if not spec or spec == 0 then spec = nil end   -- nil → BuildMythLink 回退到玩家当前专精
+        local fresh = addon.BuildMythLink(itemID, spec)
+        if fresh then link = fresh end
+    end
+    if not link then return nil end
+    return (addon.ToItemHyperlink and addon.ToItemHyperlink(link, itemID)) or link
+end
+
+--------------------------------------------------------------
 -- Shared: Create an item row
 --------------------------------------------------------------
 function addon:CreateItemRow(parent, index)
@@ -802,19 +880,27 @@ function addon:CreateItemRow(parent, index)
     row.diceBadge.dice:SetTexture("Interface\\Icons\\INV_Misc_Dice_02")
     row.diceBadge.dice:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 
-    -- 图标贴图万一不可用，用"骰"字兜底（中文客户端一定有字形）
+    -- 图标贴图万一不可用，用"骰"字兜底（英文客户端用 R）
     row.diceBadge.fallback = row.diceBadge:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     row.diceBadge.fallback:SetPoint("CENTER", 0, 0)
-    row.diceBadge.fallback:SetText("骰")
+    row.diceBadge.fallback:SetText(L["DICE_FALLBACK"])
     row.diceBadge.fallback:SetTextColor(1, 0.82, 0)
     row.diceBadge.fallback:Hide()
 
     row.diceBadge:Hide()
 
-    -- "已拥有"标记（KeystoneLoot 同款对勾），贴在图标左上角
-    row.ownedMark = row:CreateTexture(nil, "OVERLAY")
-    row.ownedMark:SetSize(17, 17)
-    row.ownedMark:SetPoint("TOPLEFT", row.iconBox, "TOPLEFT", -5, 5)
+    -- "已拥有"标记（KeystoneLoot 同款对勾），贴在图标左上角。
+    -- 单独做一个子框架 + 抬高 FrameLevel：品质边框是 iconBox 上的 OVERLAY 纹理，
+    -- 同一层里只按创建顺序绘制，纹理挂在父框架上也压不过兄弟子框架的内容。
+    -- 用更高 FrameLevel 的框架才能稳定盖在图标和边框之上，且不被裁切。
+    row.ownedFrame = CreateFrame("Frame", nil, row)
+    row.ownedFrame:SetSize(18, 18)
+    row.ownedFrame:SetPoint("TOPLEFT", row.iconBox, "TOPLEFT", -2, 2)
+    row.ownedFrame:SetFrameStrata(row:GetFrameStrata())
+    row.ownedFrame:SetFrameLevel(row:GetFrameLevel() + 6)
+
+    row.ownedMark = row.ownedFrame:CreateTexture(nil, "OVERLAY")
+    row.ownedMark:SetAllPoints()
     local hasCheckAtlas = false
     if type(C_Texture) == "table" and type(C_Texture.GetAtlasInfo) == "function" then
         local okAtlas, info = pcall(C_Texture.GetAtlasInfo, "common-icon-checkmark")
@@ -846,6 +932,18 @@ function addon:CreateItemRow(parent, index)
     -- 只显示一行：空间不够就交给客户端显示 "..."，不折行、不撑高行高。
     row.subText:SetWordWrap(false)
 
+    -- 套装部件标签（第二行最右侧）
+    --   放在名字后面时：名字本身是紫色的，接一长串黄色字既挤又容易被
+    --   名字区宽度截断（显示成"（套装部件 · 需…"）。挪到副标题行右端、
+    --   文案压成"套装 · 需兑换"，既完整又不挤名字。
+    row.tierTag = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    row.tierTag:SetPoint("TOPRIGHT", row, "TOPRIGHT", -8, -18)
+    row.tierTag:SetJustifyH("RIGHT")
+    row.tierTag:SetTextColor(1, 0.82, 0)
+    row.tierTag:SetWordWrap(false)
+    row.tierTag:SetText(L["TAG_TIER_PIECE"] or "套装 · 需兑换")
+    row.tierTag:Hide()
+
     -- Stats text (right side of the FIRST line, same row as the item name)
     row.statsText = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     row.statsText:SetPoint("TOPRIGHT", row, "TOPRIGHT", -8, -2)
@@ -858,11 +956,11 @@ function addon:CreateItemRow(parent, index)
         if not self.itemID then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 
-        -- 优先用（神话 6/6）链接；链接拼不出来时退回按 itemID 显示
+        -- 优先用（神话 6/6）链接；套装部件按当前专精实时重建，
+        -- 否则 2/4 件套效果会停留在扫描时的专精上（见 ResolveRowHyperlink）。
         local shown = false
-        if self.itemLink then
-            local hyperlink = (addon.ToItemHyperlink and addon:ToItemHyperlink(self.itemLink, self.itemID))
-                or self.itemLink
+        local hyperlink = addon:ResolveRowHyperlink(self)
+        if hyperlink then
             shown = pcall(GameTooltip.SetHyperlink, GameTooltip, hyperlink)
         end
         if not shown and type(GameTooltip.SetItemByID) == "function" then
@@ -919,6 +1017,9 @@ function addon:CreateItemRow(parent, index)
                     icon = self.itemIcon,
                     slotKey = self.slotKey,
                     ilvl = self.itemIlvl,
+                    -- 名字只是快照：显示时按 id 向客户端要当前语言的名字
+                    journalID = self.journalID,
+                    encounterID = self.encounterID,
                     name = (addon.ResolveItemName and addon.ResolveItemName(self.itemID)) or self.itemName,
                 })
             end
@@ -926,8 +1027,8 @@ function addon:CreateItemRow(parent, index)
             if mainFrame and mainFrame.activeTab then
                 addon:SelectTab(mainFrame.activeTab)
             end
-        elseif button == "LeftButton" and self.itemLink then
-            local hyperlink = addon.ToItemHyperlink and addon:ToItemHyperlink(self.itemLink, self.itemID)
+        elseif button == "LeftButton" then
+            local hyperlink = addon:ResolveRowHyperlink(self)
             if IsModifiedClick("DRESSUP") and hyperlink then
                 pcall(DressUpItemLink, hyperlink)
             elseif IsModifiedClick("CHATLINK") and hyperlink then
@@ -1073,6 +1174,9 @@ function addon:SetItemRowData(row, entry)
     row.slotKey = entry.slotKey
     row.dungeonName = entry.dungeonName
     row.bossName = entry.bossName
+    row.journalID = entry.journalID
+    row.encounterID = entry.encounterID
+    row.isTierPiece = entry.isTierPiece and true or nil
 
     -- Icon + quality border（史诗=紫色边框）
     local quality = ResolveEntryQuality(entry)
@@ -1087,6 +1191,8 @@ function addon:SetItemRowData(row, entry)
     row.itemIcon = icon
     row.quality = quality
 
+    -- 套装部件：本身不掉落、要用兑换物换，在第二行最右侧标一个黄色标签。
+    --   （以前是插分割线，后来改成跟在名字后面，但名字区放不下、会被截断。）
     row.nameText:SetText(GetDisplayName(entry))
 
     -- 副标题只保留"地下城 · 首领"，不再显示装等/神话档位
@@ -1103,11 +1209,22 @@ function addon:SetItemRowData(row, entry)
         if entry.slotKey and entry.slotKey ~= "" then
             local locKey = addon.SLOT_LOCALE_KEY and addon.SLOT_LOCALE_KEY[entry.slotKey]
             local slotName = locKey and L[locKey] or nil
-            if slotName then tag = tag .. "（" .. slotName .. "）" end
+            if slotName then tag = tag .. string.format(L["PAREN_FMT"], slotName) end
         end
         subParts[#subParts + 1] = "|cffa335ee" .. tag .. "|r"
     end
     row.subText:SetText(table.concat(subParts, "  |  "))
+
+    -- 第二行排版：套装部件时给右侧标签让出位置，否则副标题用满整行
+    row.subText:ClearAllPoints()
+    row.subText:SetPoint("TOPLEFT", row.nameText, "BOTTOMLEFT", 0, -2)
+    if entry.isTierPiece then
+        row.tierTag:Show()
+        row.subText:SetPoint("RIGHT", row.tierTag, "LEFT", -6, 0)
+    else
+        row.tierTag:Hide()
+        row.subText:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+    end
 
     -- Build stats string: sorted by value descending, no numbers
     local statList = {}
@@ -1157,11 +1274,11 @@ function addon:SetItemRowData(row, entry)
         local showOwned = not addon.db or addon.db.showOwned ~= false
         if showOwned and addon.IsItemOwned and addon:IsItemOwned(entry.itemID) then
             row.ownedMark:Show()
-            row.icon:SetAlpha(0.8)
         else
             row.ownedMark:Hide()
-            row.icon:SetAlpha(1)
         end
+        -- 不再压暗图标：对勾自己可见就够了，装备图标保持原样。
+        row.icon:SetAlpha(1)
     end
 
     row:Show()
@@ -1170,11 +1287,49 @@ end
 --------------------------------------------------------------
 -- Shared: Populate scroll list with entries
 --------------------------------------------------------------
+-- 分组标题：一次看多个首领（整个团本 / 全部团本）时，用它在每个首领的
+--   掉落前面立一个标题。没有它的话，上一个首领的"套装部件"下面紧跟着
+--   下一个首领的普通掉落，看上去就像套装区里混进了普通装备。
+--   （套装部件不再插分割线，靠名字后面的黄色"（套装部件 · 需兑换）"区分。）
+--   entries 里形如 { __header = true, label = "首领名", hint = "副本名" }。
+local HEADER_HEIGHT = 32
+
+local function GetHeaderRow(scrollFrame, index)
+    scrollFrame.headers = scrollFrame.headers or {}
+    local h = scrollFrame.headers[index]
+    if h then return h end
+
+    h = CreateFrame("Frame", nil, scrollFrame.scrollChild)
+    h:SetHeight(HEADER_HEIGHT)
+
+    h.text = h:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    h.text:SetPoint("LEFT", h, "LEFT", 2, 1)
+    h.text:SetJustifyH("LEFT")
+    h.text:SetTextColor(1, 0.82, 0.4)
+
+    h.hint = h:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    h.hint:SetPoint("RIGHT", h, "RIGHT", -4, 1)
+    h.hint:SetJustifyH("RIGHT")
+    h.hint:SetTextColor(0.55, 0.57, 0.62)
+
+    h.line = h:CreateTexture(nil, "ARTWORK")
+    h.line:SetHeight(1)
+    h.line:SetPoint("BOTTOMLEFT", h, "BOTTOMLEFT", 0, 1)
+    h.line:SetPoint("BOTTOMRIGHT", h, "BOTTOMRIGHT", 0, 1)
+    h.line:SetColorTexture(1, 1, 1, 0.10)
+
+    scrollFrame.headers[index] = h
+    return h
+end
+
 function addon:PopulateScrollList(scrollFrame, entries)
     local scrollChild = scrollFrame.scrollChild
     -- Hide all old rows
     for _, row in ipairs(scrollFrame.rows) do
         row:Hide()
+    end
+    for _, h in ipairs(scrollFrame.headers or {}) do
+        h:Hide()
     end
 
     if not entries or #entries == 0 then
@@ -1195,17 +1350,37 @@ function addon:PopulateScrollList(scrollFrame, entries)
     local width = scrollFrame:GetWidth()
     if not width or width <= 1 then width = FRAME_WIDTH - 60 end
     scrollChild:SetWidth(width)
-    scrollChild:SetHeight(#entries * ITEM_ROW_HEIGHT + 10)
 
-    for i, entry in ipairs(entries) do
-        if not scrollFrame.rows[i] then
-            scrollFrame.rows[i] = self:CreateItemRow(scrollChild, i)
+    -- 逐条累加高度：标题行比装备行矮，不能再用 (i-1) * 行高。
+    local y = 0
+    local rowIndex, headIndex = 0, 0
+    for _, entry in ipairs(entries) do
+        if entry.__header then
+            headIndex = headIndex + 1
+            local h = GetHeaderRow(scrollFrame, headIndex)
+            h:ClearAllPoints()
+            h:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 0, y)
+            h:SetPoint("RIGHT", scrollChild, "RIGHT", 0, 0)
+            h.text:SetText(entry.label or "")
+            h.hint:SetText(entry.hint or "")
+            h:Show()
+            y = y - HEADER_HEIGHT
+        else
+            rowIndex = rowIndex + 1
+            if not scrollFrame.rows[rowIndex] then
+                scrollFrame.rows[rowIndex] = self:CreateItemRow(scrollChild, rowIndex)
+            end
+            local row = scrollFrame.rows[rowIndex]
+            row:ClearAllPoints()
+            row:SetHeight(ITEM_ROW_HEIGHT)
+            row:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 0, y)
+            row:SetPoint("RIGHT", scrollChild, "RIGHT", 0, 0)
+            self:SetItemRowData(row, entry)
+            y = y - ITEM_ROW_HEIGHT
         end
-        local row = scrollFrame.rows[i]
-        row:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 0, -(i - 1) * ITEM_ROW_HEIGHT)
-        row:SetPoint("RIGHT", scrollChild, "RIGHT", 0, 0)
-        self:SetItemRowData(row, entry)
     end
+
+    scrollChild:SetHeight(math.max(ITEM_ROW_HEIGHT, -y + 10))
 end
 
 --------------------------------------------------------------
@@ -1239,8 +1414,12 @@ function addon:InitUI()
     -- Default tab
     self:SelectTab(self.TAB_STATS)
 
-    -- ESC to close
-    tinsert(UISpecialFrames, "DoctorLootMainFrame")
+    -- ESC to close（重建界面时只登记一次）
+    local registered = false
+    for _, name in ipairs(UISpecialFrames) do
+        if name == "DoctorLootMainFrame" then registered = true; break end
+    end
+    if not registered then tinsert(UISpecialFrames, "DoctorLootMainFrame") end
 
     -- Class/Spec dropdown in the header (right side)
     CreateClassSpecDropdown(mainFrame.navArea)
@@ -1253,6 +1432,63 @@ function addon:InitUI()
         local sub = _G["DoctorLootSpecSubMenu"]
         if sub then sub:Hide() end
     end)
+end
+
+--------------------------------------------------------------
+-- 切换界面语言 → 重建整个主界面
+--
+--   所有文案都是建界面时写进 FontString 的，与其逐个追踪、不如整体重建：
+--   · 旧框架停到一个隐藏的宿主框架上（客户端不能真正销毁框架），
+--     名字也交还给 Lua，避免和新一代重名；
+--   · 各页签的浏览状态（当前副本 / 部位筛选…）都在模块局部变量里，
+--     重建后 Refresh 会用它们还原，用户视角只是"文字变了"。
+--------------------------------------------------------------
+local parkHost
+
+local function ParkFrame(f)
+    if not parkHost then
+        parkHost = CreateFrame("Frame")
+        parkHost:Hide()
+    end
+    f:Hide()
+    f:EnableMouse(false)
+    f:SetParent(parkHost)
+end
+
+function addon:RebuildUIForLanguage()
+    local activeTab = (mainFrame and mainFrame.activeTab) or self.TAB_SETTINGS
+    -- 原来关着就保持关着（例如从聊天框敲 /dl en），不要突然弹窗
+    local wasShown = mainFrame and mainFrame:IsShown() or false
+
+    if mainFrame then
+        ParkFrame(mainFrame)
+        mainFrame = nil
+        addon.mainFrame = nil
+    end
+
+    -- 上一代的下拉菜单还占着全局名，先交还
+    for _, name in ipairs({ "DoctorLootClassSpecMenu", "DoctorLootSpecSubMenu" }) do
+        local f = _G[name]
+        if f and f ~= parkHost then
+            if f.SetParent then f:SetParent(parkHost) end
+            f:Hide()
+            _G[name] = nil
+        end
+    end
+
+    self:InitUI()
+
+    if mainFrame then
+        if wasShown then mainFrame:Show() end
+        self:SelectTab(activeTab)
+    end
+
+    -- 角色面板页签是"建一次就固定"的，单独补一遍文案
+    if addon.characterFrameTabButton then
+        pcall(function()
+            addon.characterFrameTabButton:SetText(addon.L["CHAR_FRAME_TAB"])
+        end)
+    end
 end
 
 function addon:ToggleMainFrame(tabIndex)
@@ -1330,11 +1566,11 @@ function addon:ReloadDataForFilter(classID, specID)
         if self.SpecLootStats then marked, _, _, valid = self:SpecLootStats() end
 
         if valid and marked > 0 then
-            print("|cff00ccff[大饼博士]|r " .. string.format(
+            print(addon.PREFIX .. string.format(
                 L["FILTER_SPEC_APPLIED"], total, self.specFilterCount or 0))
         else
             -- 专精标记还没导入：先给个说明，别让人以为筛选又坏了
-            print("|cff00ccff[大饼博士]|r " .. L["FILTER_SPEC_NOMARK"])
+            print(addon.PREFIX .. L["FILTER_SPEC_NOMARK"])
             if self.StartSpecLootScan and not self.specScanRunning then
                 C_Timer.After(0.5, function() addon:StartSpecLootScan() end)
             end

@@ -245,6 +245,15 @@ end
 function addon.EntryUsableForClass(entry, classID, specID)
     if not classID or classID == 0 then return true end
 
+    -- ⓪ 兑换后的套装部件：一套一职业，职业由静态表钉死。
+    --    套装对所有专精通用（同职业任何专精都能用），所以只按职业掩码判定，
+    --    不再走"专精标记 / 主属性"两条路 —— 否则皮甲职业之间会互相串。
+    if entry.isTierPiece then
+        local mask = entry.clsMask
+        if mask and mask ~= 0 then return HasClass(mask, classID) end
+        return true
+    end
+
     -- ① 专精标记
     if entry.itemID and addon.GetSpecLootMask then
         local smask = addon.GetSpecLootMask(entry.itemID)
@@ -301,11 +310,21 @@ end
 --       （v5 及以前的存档里，这类条目会让专精筛选完全失效）—— 必须重建
 --   v7: ① 收进团队副本的套装兑换物（tk）；② 记下首领在手册里的序号（bx），
 --       首领顺序不再按 encounterID 猜 —— 必须重建一次
-addon.POOL_FORMAT = 7
+--   v8: 补进"兑换物换出来的成品套装部件"（EJ 掉落表里没有这些 itemID）。
+--       旧池子只有代币，没有部件，必须重建一次
+--   v9: 套装部件补记 isTierPiece（tp），并修掉图标错位（v8 存的是 classID=4，
+--       显示成纯绿方块）、职业掩码被甲种覆盖（德鲁伊下串出盗贼套装）—— 必须重建
+--   v10: 戳记里加上"抓取时的插件版本"（addonVer）。插件更新后本地分类逻辑
+--       可能变了（甲种 / 套装 / 首领顺序…），旧数据必须重抓才不会和代码打架
+--   v11: 套装成品部件改按"神话 6/6"口径展示（219 → 334）。旧池子里存的是
+--       基础装等的属性/装等，必须重建；不重建也会被 AutoFill 纠正，但会先闪一下 219
+--   v12: 戳记里加上"抓取时的客户端语言"（locale）。物品名/副本名/首领名是客户端
+--       语言的快照，换语言后必须重抓才能保证界面里没有混着两种语言
+addon.POOL_FORMAT = 12
 
 -- 版本戳：用"游戏小版本 + Interface"而不是 build 号。
---   小版本内装备数据是静态的，热修（build 号变化）不必重建；
---   真要同步时设置页有手动按钮。
+--   小版本内装备数据是静态的；真正的热修（build 号变化）会由
+--   PoolStaleReason 单独判定，这里保持粗粒度即可。
 function addon.GetGameStamp()
     local ok, version, build, buildNum, toc = pcall(GetBuildInfo)
     if not ok then return "unknown" end
@@ -313,11 +332,46 @@ function addon.GetGameStamp()
     return ver .. "|" .. tostring(toc or addon.BUILD or 0)
 end
 
--- 更细的 build 号（只用于界面显示）
+-- 更细的 build 号（用于判定热修 + 界面显示）
 function addon.GetGameBuild()
     local ok, _, build, buildNum = pcall(GetBuildInfo)
     if not ok then return "?" end
     return tostring(build or buildNum or "?")
+end
+
+--------------------------------------------------------------
+-- 池子为什么不能用（nil = 可以用）
+--   返回原因码，调用方负责翻译成提示文字：
+--     "empty"  第一次安装 / 清过存档：还没有任何抓取记录
+--     "format" 装备池格式升级（本地字段含义变了）
+--     "addon"  插件版本变了：分类逻辑可能变了，旧数据不能再用
+--     "game"   游戏小版本变了（新增副本 / 装备）
+--     "build"  游戏 build 号变了（热修也可能塞进新装备）
+--     "locale" 客户端语言变了：存档里的副本/首领/物品名是旧语言，必须重抓
+--------------------------------------------------------------
+function addon:PoolStaleReason()
+    local pool = self:GetPool()
+    if type(pool) ~= "table" or type(pool.items) ~= "table" then return "empty" end
+    local stamp = pool.stamp
+    if type(stamp) ~= "table" then return "format" end
+    if (stamp.ver or 0) ~= addon.POOL_FORMAT then return "format" end
+    if (stamp.n or 0) <= 0 then return "empty" end
+    if stamp.addonVer ~= addon.version then return "addon" end
+    if stamp.build ~= addon.GetGameStamp() then return "game" end
+    if stamp.buildNum ~= addon.GetGameBuild() then return "build" end
+    -- 客户端语言变了：池子里的名字是旧语言的快照，界面会中英混排
+    local poolLocale = stamp.locale or addon.GetClientLocale()
+    if poolLocale ~= addon.GetClientLocale() then return "locale" end
+    return nil
+end
+
+-- 结构上还能读（格式对得上）—— 版本戳过期时用来"先显示旧数据，后台重抓"
+function addon:IsPoolFormatOk()
+    local pool = self:GetPool()
+    if type(pool) ~= "table" or type(pool.items) ~= "table" then return false end
+    local stamp = pool.stamp
+    if type(stamp) ~= "table" then return false end
+    return (stamp.ver or 0) == addon.POOL_FORMAT and (stamp.n or 0) > 0
 end
 
 function addon:GetPool()
@@ -326,16 +380,9 @@ function addon:GetPool()
     return db.itemPool
 end
 
--- 池子是否可用于当前游戏版本
+-- 池子是否可用于当前游戏版本（同时要求"和当前插件版本匹配"）
 function addon:IsPoolValid()
-    local pool = self:GetPool()
-    if type(pool) ~= "table" or type(pool.items) ~= "table" then return false end
-    local stamp = pool.stamp
-    if type(stamp) ~= "table" then return false end
-    if (stamp.ver or 0) ~= addon.POOL_FORMAT then return false end
-    if stamp.build ~= addon.GetGameStamp() then return false end
-    if (stamp.n or 0) <= 0 then return false end
-    return true
+    return self:PoolStaleReason() == nil
 end
 
 function addon:GetPoolStamp()
@@ -355,10 +402,14 @@ local function ExpandRecord(rec)
     --   rec.pv == 1 表示抓取时属性表已经读到过，rec.pr 的 nil 就是"确实没有主属性"
     local mask, pri = rec.cm or 0, rec.pr
     local priKnown = (rec.pv == 1) or (rec.pr ~= nil)
+    -- 兑换后的套装部件：职业是静态表钉死的（一套一职业），不能再用
+    -- 甲种反推 —— 否则皮甲职业之间会互相串（德鲁伊下看到盗贼套装）。
+    local isTierPiece = (rec.tp == 1)
     -- 护甲 / 武器不可能没有主属性：存档里是 nil 就说明当时没读到（旧版还会被
     -- 错误地写成"已确认无主属性"），这类条目必须重算，否则永远逃过专精筛选。
-    local suspect = (pri == nil) and addon.SlotRequiresPrimary and addon.SlotRequiresPrimary(rec.sk)
-    if (mask == 0 or not priKnown or suspect) and addon.GetItemClassCompat then
+    local suspect = (not isTierPiece) and (pri == nil)
+        and addon.SlotRequiresPrimary and addon.SlotRequiresPrimary(rec.sk)
+    if (not isTierPiece) and (mask == 0 or not priKnown or suspect) and addon.GetItemClassCompat then
         local m2, p2, known2 = addon.GetItemClassCompat(rec.id, rec.bl)
         if m2 and m2 ~= 0 then mask = m2 end
         if known2 then
@@ -380,8 +431,10 @@ local function ExpandRecord(rec)
         baseLink    = rec.bl,
         stats       = rec.st or {},
         ilvl        = rec.il or 0,
-        dungeonName = rec.dn or "",
-        bossName    = rec.bn or "",
+        -- 副本名 / 首领名不存语言：运行时要客户端当前语言的版本，
+        --   存档里的名字只是兜底（客户端手册没就绪时用）
+        dungeonName = addon.LocalizeInstanceName(rec.ji or rec.ii, rec.dn),
+        bossName    = addon.LocalizeBossName(rec.ei, rec.bn),
         instanceID  = rec.ii or 0,
         journalID   = rec.ji or rec.ii or 0,
         encounterID = rec.ei or 0,
@@ -391,6 +444,7 @@ local function ExpandRecord(rec)
         myth        = rec.my and true or false,
         isRaid      = (rec.src == "raid") or nil,
         isToken     = (rec.tk == 1) or nil,
+        isTierPiece = isTierPiece or nil,
         bossIndex   = rec.bx,
         fromPool    = true,
     }
@@ -404,9 +458,14 @@ local function ExpandRecord(rec)
 end
 
 -- 从存档恢复装备池
-function addon:LoadPool()
+--   allowStale = true 时，即使版本戳过期（换了插件版本 / 游戏打了补丁）
+--   也先把旧数据挂上去显示 —— 后台会立刻重抓，抓完替换掉。
+--   否则登录后到重抓完成这段时间，界面是空的。
+function addon:LoadPool(allowStale)
     if self:IsPoolLoaded() then return true end
-    if not self:IsPoolValid() then return false end
+    if not self:IsPoolValid() then
+        if not (allowStale and self:IsPoolFormatOk()) then return false end
+    end
 
     local pool = self:GetPool()
     local list = {}
@@ -453,6 +512,7 @@ local function CompactRecord(entry, source)
         pv  = entry.priKnown and 1 or nil,    -- 1 = 抓取时属性表已读到，pr 可信
         my  = entry.myth and true or nil,
         tk  = entry.isToken and 1 or nil,     -- 1 = 套装兑换物（团本）
+        tp  = entry.isTierPiece and 1 or nil, -- 1 = 兑换后的套装部件（静态补录）
         bx  = entry.bossIndex,                -- 首领在手册里的序号（决定首领顺序）
         src = source or (entry.isRaid and "raid" or "dungeon"),
     }
@@ -540,8 +600,7 @@ function addon:CommitPool(sourceList, extraLists, opts)
         skipped = 0
         Run(false)
         if count > 0 then
-            print("|cff00ccff[大饼博士]|r 当前版本范围表与客户端数据不匹配，本次跳过范围过滤"
-                .. "（请更新 Data.lua 的 SEASON_DUNGEONS / CURRENT_RAIDS）")
+            print(addon.PREFIX .. L["SCOPE_MISMATCH"])
         end
     end
 
@@ -551,11 +610,13 @@ function addon:CommitPool(sourceList, extraLists, opts)
 
     self.db.itemPool = {
         stamp = {
-            build  = addon.GetGameStamp(),
+            build    = addon.GetGameStamp(),
             buildNum = addon.GetGameBuild and addon.GetGameBuild() or nil,
-            ver    = addon.POOL_FORMAT,
-            time   = time(),
-            n      = total + count,
+            addonVer = addon.version,      -- 抓取时的插件版本：升级后自动失效重抓
+            locale   = addon.GetClientLocale(),  -- 抓取时的客户端语言（名字快照的语言）
+            ver      = addon.POOL_FORMAT,
+            time     = time(),
+            n        = total + count,
         },
         items = items,
     }
@@ -675,7 +736,7 @@ function addon:RebuildPool(reason)
     self.scanCompleted = false
 
     local L = addon.L
-    print("|cff00ccff[大饼博士]|r " .. (L["POOL_REBUILD_START"] or "正在抓取本版本装备数据…"))
+    print(addon.PREFIX .. (L["POOL_REBUILD_START"] or "正在抓取本版本装备数据…"))
 
     -- 旧池先留着给界面看，抓完再替换
     local started = pcall(function() self:RunFullScan(self.currentClassID, self.currentSpecID) end)
@@ -728,10 +789,10 @@ function addon:FinishPoolBuild(reason, timedOut)
             -- 新数据里的属性/装等可能是空的：补算一轮
             if self.StartDataAutoFill then self:StartDataAutoFill() end
         end
-        print(string.format("|cff00ccff[大饼博士]|r " ..
+        print(string.format(addon.PREFIX ..
             (addon.L["POOL_REBUILD_DONE"] or "装备数据已更新：%d 件"), n))
     else
-        print("|cff00ccff[大饼博士]|r " ..
+        print(addon.PREFIX ..
             (addon.L["POOL_REBUILD_FAILED"] or "装备数据抓取失败，稍后可手动刷新"))
     end
 
@@ -753,5 +814,8 @@ function addon:PoolSummary()
     if not stamp then return L["POOL_INFO_NONE"] or "?" end
     local when = stamp.time and date("%Y-%m-%d %H:%M", stamp.time) or "?"
     local ver = (stamp.build or "?"):gsub("|", " · ")
-    return string.format("%s · %s 件 · %s", ver, tostring(stamp.n or 0), when)
+    local av = stamp.addonVer or "?"
+    -- 例：v2.6.4（插件） · 12.1.5 · 120105（游戏） · 396 件 · 2026-11-21 21:30
+    return string.format(L["POOL_SUMMARY_FMT"],
+        av, ver, tostring(stamp.buildNum or "?"), tostring(stamp.n or 0), when)
 end

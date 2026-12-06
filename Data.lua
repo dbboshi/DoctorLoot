@@ -46,6 +46,16 @@ local SEASON_DUNGEONS = {
     { cmID = 588, mapID = 2993, journalID = 1322, name = "毒牙祭坛",       nameEN = "Altar of Fangs" },
 }
 
+-- 静态表里同时存了中英文名：客户端是中文就用中文，否则用英文。
+--   运行时优先用客户端给的名字（更准），这里只是手册/挑战模式接口不可用时的兜底。
+function addon.StaticDungeonName(dg)
+    if type(dg) ~= "table" then return "" end
+    if addon.GetClientLocale and addon.GetClientLocale() == "zhCN" then
+        return dg.name or dg.nameEN or ""
+    end
+    return dg.nameEN or dg.name or ""
+end
+
 local SEASON_BY_CM = {}
 for _, dg in ipairs(SEASON_DUNGEONS) do
     SEASON_BY_CM[dg.cmID] = dg
@@ -68,16 +78,87 @@ local CURRENT_RAIDS = {
     { journalID = 1324, mapID = 3095 },
 }
 
--- 范围索引：地下城按"地图 ID 或手册 ID"都认，池子里两种写法都出现过
+-- ---------------------------------------------------------------
+-- 范围索引（"当前版本关注范围" = 本赛季大秘境 + 当前团本）
+--
+--   静态表只是**种子**：真正的名单在运行时解析（挑战模式赛季表 / 手册
+--   当前资料片层），因为游戏更新可能加副本、赛季也会轮换。
+--   解析结果由 SetCurrentScope 登记进下面这几张索引表，并写进账号存档
+--   （db.scanScope），这样下次登录不重新扫手册也能正确判断"哪些副本算当前版本"。
+--------------------------------------------------------------
 local RAID_BY_JOURNAL, DUNGEON_JOURNAL, DUNGEON_MAP = {}, {}, {}
 local MAP_TO_CM = {}      -- 地图 ID → 挑战模式 ID（ROLL 币池要用）
-for _, raid in ipairs(CURRENT_RAIDS) do
-    RAID_BY_JOURNAL[raid.journalID] = true
+
+-- 静态白名单：定"顺序"用，也是手册接口全挂时的兜底
+addon.RAID_WHITELIST      = CURRENT_RAIDS
+addon.DUNGEON_WHITELIST   = SEASON_DUNGEONS
+
+local function RebuildScopeIndex()
+    RAID_BY_JOURNAL, DUNGEON_JOURNAL, DUNGEON_MAP, MAP_TO_CM = {}, {}, {}, {}
+    for _, raid in ipairs(addon.CURRENT_RAIDS or {}) do
+        if raid.journalID then RAID_BY_JOURNAL[raid.journalID] = true end
+    end
+    for _, dg in ipairs(addon.SEASON_DUNGEONS or {}) do
+        if dg.journalID then DUNGEON_JOURNAL[dg.journalID] = true end
+        if dg.mapID then
+            DUNGEON_MAP[dg.mapID] = true
+            if dg.cmID then MAP_TO_CM[dg.mapID] = dg.cmID end
+        end
+    end
 end
-for _, dg in ipairs(SEASON_DUNGEONS) do
-    DUNGEON_JOURNAL[dg.journalID] = true
-    DUNGEON_MAP[dg.mapID] = true
-    MAP_TO_CM[dg.mapID] = dg.cmID
+
+--------------------------------------------------------------
+-- 登记本轮解析出来的"当前版本范围"
+--   scope.dungeons / scope.raids 为 { {journalID, mapID, cmID, name}, ... }
+--   只传其中一项时，另一项保持不变。
+--------------------------------------------------------------
+function addon.SetCurrentScope(scope)
+    scope = scope or {}
+    if type(scope.dungeons) == "table" and #scope.dungeons > 0 then
+        addon.SEASON_DUNGEONS = scope.dungeons
+    end
+    if type(scope.raids) == "table" and #scope.raids > 0 then
+        addon.CURRENT_RAIDS = scope.raids
+    end
+    RebuildScopeIndex()
+
+    -- 落盘：下次登录（不扫手册）时也要能算出同样的范围
+    local db = addon.db
+    if type(db) == "table" then
+        local function Slim(list)
+            local out = {}
+            for _, e in ipairs(list or {}) do
+                out[#out + 1] = {
+                    journalID = e.journalID, mapID = e.mapID,
+                    cmID = e.cmID, name = e.name,
+                }
+            end
+            return out
+        end
+        db.scanScope = {
+            stamp    = addon.GetGameStamp and addon.GetGameStamp() or nil,
+            buildNum = addon.GetGameBuild and addon.GetGameBuild() or nil,
+            dungeons = Slim(addon.SEASON_DUNGEONS),
+            raids    = Slim(addon.CURRENT_RAIDS),
+        }
+    end
+end
+
+-- 登录时先把上次解析的范围装回去（游戏版本变了就不认，等重抓）
+function addon.ApplyStoredScope()
+    local db = addon.db
+    local scope = type(db) == "table" and db.scanScope or nil
+    if type(scope) ~= "table" then return false end
+    if addon.GetGameStamp and scope.stamp ~= addon.GetGameStamp() then return false end
+
+    local hasDungeons = type(scope.dungeons) == "table" and #scope.dungeons > 0
+    local hasRaids    = type(scope.raids) == "table" and #scope.raids > 0
+    if not hasDungeons and not hasRaids then return false end
+
+    if hasDungeons then addon.SEASON_DUNGEONS = scope.dungeons end
+    if hasRaids    then addon.CURRENT_RAIDS  = scope.raids end
+    RebuildScopeIndex()
+    return true
 end
 
 function addon.GetChallengeModeIDForMap(mapID)
@@ -94,7 +175,7 @@ function addon.IsCurrentDungeon(instanceID)
     return DUNGEON_MAP[instanceID] == true or DUNGEON_JOURNAL[instanceID] == true
 end
 
--- 条目是否属于"当前版本关注范围"（8 个大秘境 + 3 个团本）
+-- 条目是否属于"当前版本关注范围"（本赛季大秘境 + 当前团本）
 --   池子是跨版本累积的，旧存档 / 旧赛季的条目一律在这里挡掉。
 function addon.IsInCurrentScope(entry)
     if type(entry) ~= "table" then return true end
@@ -106,6 +187,7 @@ end
 
 addon.CURRENT_RAIDS = CURRENT_RAIDS
 addon.SEASON_DUNGEONS = SEASON_DUNGEONS
+RebuildScopeIndex()
 
 --------------------------------------------------------------
 -- 兜底掉落表（按 challengeModeID 索引）
@@ -775,12 +857,15 @@ local function ResolveSeasonInstances(cmList)
             -- 名字优先用客户端的（会跟随语言），其次本赛季静态名
             local ejName = SafeCall(EJ_GetInstanceInfo, journalID)
             if type(ejName) ~= "string" or ejName == "" or IsSecret(ejName) then
-                ejName = (season and season.name) or cm.name or "?"
+                ejName = (season and addon.StaticDungeonName and addon.StaticDungeonName(season))
+                    or cm.name or "?"
             end
 
             result[#result + 1] = {
                 journalID  = journalID,
-                instanceID = (season and season.mapID) or journalID,
+                -- 池子里的 instanceID 一直用"地图 ID"（地下城页签 / ROLL 币池都按它对）；
+                -- 没有地图 ID 时才退手册 ID
+                instanceID = cm.mapID or (season and season.mapID) or journalID,
                 name       = ejName,
                 cmID       = cm.cmID,
                 mapID      = cm.mapID or (season and season.mapID),
@@ -892,7 +977,7 @@ function addon.RecomputeEntryStats(entry)
         end
     end
 
-    if entry.isRaid then
+    if entry.isRaid and not entry.isTierPiece then
         -- 团队副本：按物品自身数值展示，不套大秘境"神话 6/6"口径
         if entry.baseLink and (next(entry.stats or {}) == nil or (entry.ilvl or 0) <= 0) then
             local s, r = ComputeStats(entry.baseLink)
@@ -906,10 +991,13 @@ function addon.RecomputeEntryStats(entry)
                 if il and il > 0 then entry.ilvl = il; changed = true end
             end
         end
-    elseif not entry.isRaid then
-        -- 地下城：重算"神话 6/6"链接与属性
+    elseif entry.isTierPiece or not entry.isRaid then
+        -- 地下城 / 兑换后的套装部件：重算"神话 6/6"链接与属性
         --   （即使手册没给链接也能算：BuildMythLink 只需要 itemID + 基础装等）
-        if next(entry.stats or {}) == nil or (entry.ilvl or 0) <= 0 or entry.pendingMyth then
+        --   套装部件旧存档里存的是 219 的基础数值，靠这里一次性纠到 334。
+        if next(entry.stats or {}) == nil or (entry.ilvl or 0) <= 0
+            or (entry.isTierPiece and (entry.ilvl or 0) ~= MYTH_MAX_ILVL)
+            or entry.pendingMyth then
             ApplyMythData(entry, addon.currentSpecID)
             changed = true
         end
@@ -918,9 +1006,11 @@ function addon.RecomputeEntryStats(entry)
     -- 主属性 / 职业掩码：抓取时物品库没下发就会是"未知"，现在再算一次
     --   suspect：护甲/武器部位 pri 却是 nil —— 说明存档里那条是"没读到"，
     --   即使 priKnown 为 true（旧版错误地登记成"无主属性"）也要重算。
-    local suspect = (entry.pri == nil) and addon.SlotRequiresPrimary
+    local suspect = (not entry.isTierPiece) and (entry.pri == nil)
+                    and addon.SlotRequiresPrimary
                     and addon.SlotRequiresPrimary(entry.slotKey)
-    if addon.GetItemClassCompat
+    -- 套装部件：职业由静态表钉死，不参与这里的"甲种反推"重算
+    if addon.GetItemClassCompat and not entry.isTierPiece
         and ((entry.clsMask == nil or entry.clsMask == 0)
              or (entry.pri == nil and not entry.priKnown)
              or suspect) then
@@ -999,8 +1089,10 @@ local function BuildEntry(info, enc)
     if not info or not info.itemID or IsSecret(info.itemID) then return nil end
 
     local itemID = info.itemID
-    -- 材料、图纸、坐骑、玩具等非装备掉落直接跳过
-    if not IsEquipmentItem(itemID) then return nil end
+    -- 材料、图纸、坐骑、玩具等非装备掉落直接跳过。
+    -- forceEquipment 只给"兑换后的成品套装部件"用：它们是真装备，
+    -- 但刚进客户端时物品数据没缓存，IsEquipmentItem 会误判成非装备。
+    if not enc.forceEquipment and not IsEquipmentItem(itemID) then return nil end
 
     local slotKey = GetSlotKey(itemID, info.slot)
     -- 部位认不出来也**不再丢弃**：留在"全部"里（只是没法按部位筛选）。
@@ -1144,6 +1236,120 @@ local function BuildTokenEntry(info, enc)
 end
 
 --------------------------------------------------------------
+-- 12.x 团本套装：兑换"之后"的部件（不在 EJ 掉落表里）
+--   冒险指南只列兑换物（见 IsTokenItem）。真正有属性、能看的 5 件装备
+--   是拿兑换物找 Kirana 换出来的，EJ 里查不到 —— 所以团本页签以前
+--   只能看到代币，属性页签更是完全没有套装。
+--   这里按 itemID 静态补一份，让两个页签都能查到真实属性和装等。
+--
+--   数据口径：12.1 Season 2 / Venomous Abyss，13 个职业各 5 件。
+--   itemID 按职业连续排列，偏移固定：
+--     +0 肩 / +1 腿 / +2 头 / +3 手 / +5 胸
+--   换赛季时替换下面 13 个起始 ID 和 TIER_TOKEN_SLOT 即可。
+--------------------------------------------------------------
+local TIER_SET_BASE_ID = {
+    [1]  = 271454,  -- 战士     Jade Warlord's Dominion
+    [2]  = 271463,  -- 圣骑士   Radiance of the Consecrated Flame
+    [3]  = 271490,  -- 猎人     Skulking Viper's Ambush
+    [4]  = 271508,  -- 潜行者   Chosen Bloodslayer's Hexweave
+    [5]  = 271553,  -- 牧师     Cosmic Penitent's Raiment
+    [6]  = 271472,  -- 死亡骑士 Baleful Grave-Knight's Crucible
+    [7]  = 271481,  -- 萨满     Ophidian Oracle's Prophecy
+    [8]  = 271562,  -- 法师     Primal Leywarden's Attire
+    [9]  = 271544,  -- 术士     Damned Necrolyte's Shattered Restraints
+    [10] = 271517,  -- 武僧     Guile of the Monkey King
+    [11] = 271526,  -- 德鲁伊   Bark of the Enigmatic Dreamwatcher
+    [12] = 271535,  -- 恶魔猎手 Abyssal Doomhound's Pursuit
+    [13] = 271499,  -- 唤魔师   Echo of Calamity
+}
+local TIER_PIECE_OFFSETS = {
+    { 0, "SHOULDER" }, { 1, "LEGS" }, { 2, "HEAD" },
+    { 3, "HANDS" },    { 5, "CHEST" },
+}
+local TIER_SLOT_EQUIPLOC = {
+    HEAD = "INVTYPE_HEAD", SHOULDER = "INVTYPE_SHOULDER", CHEST = "INVTYPE_CHEST",
+    HANDS = "INVTYPE_HAND", LEGS = "INVTYPE_LEGS",
+}
+
+-- 代币 itemID → 能换的部位
+local TIER_TOKEN_SLOT = {
+    [270909] = "ANY",   -- Ula'tek 的沉眠盘蛇古玩：任意部位，不在这里展开（会在掉它的首领下列代币本身）
+    [270910] = "HANDS",    [270911] = "HANDS",    [270912] = "HANDS",    [270913] = "HANDS",
+    [270914] = "HEAD",     [270915] = "HEAD",     [270916] = "HEAD",     [270917] = "HEAD",
+    [270918] = "LEGS",     [270919] = "LEGS",     [270920] = "LEGS",     [270921] = "LEGS",
+    [270922] = "SHOULDER", [270923] = "SHOULDER", [270924] = "SHOULDER", [270925] = "SHOULDER",
+    [270926] = "CHEST",    [270927] = "CHEST",    [270928] = "CHEST",    [270929] = "CHEST",
+}
+
+function addon.TierSlotForToken(itemID)
+    return TIER_TOKEN_SLOT[itemID]
+end
+
+-- 给某个部位生成 13 个职业的套装部件条目（enc 里要带 raidMode = true）
+function addon:BuildTierPieceEntries(slotKey, enc)
+    if type(slotKey) ~= "string" or slotKey == "ANY" then return nil end
+    enc = enc or {}
+    enc.forceEquipment = true
+    -- 套装成品部件官方只按"基础装等"（219）挂在兑换结果上，但玩家要的是
+    -- 神话 6/6 满级后的数值（334），所以统一按大秘境那套神话口径算。
+    enc.forceMyth = true
+    local out = {}
+    for classID, baseID in pairs(TIER_SET_BASE_ID) do
+        for _, piece in ipairs(TIER_PIECE_OFFSETS) do
+            if piece[2] == slotKey then
+                local itemID = baseID + piece[1]
+                -- GetItemInfoInstant 返回：itemID, itemType, itemSubType,
+                --   itemEquipLoc, icon, classID, subclassID
+                --   以前这里多写了一个 name/link，后面的值整体错位：icon 拿到的是
+                --   classID（4 = 护甲），SetTexture(4) 就会画成纯绿色方块。
+                local ok, _, _, _, equipLoc, icon = pcall(GetItemInfoInstant, itemID)
+                if not ok then ok = false end
+
+                -- 名字：C_Item 能直接给（冷缓存时为 nil，交给界面显示"载入中"）
+                local name
+                if type(C_Item) == "table" and type(C_Item.GetItemNameByID) == "function" then
+                    local okN, n = pcall(C_Item.GetItemNameByID, itemID)
+                    if okN and type(n) == "string" and n ~= "" and not addon.IsSecret(n) then
+                        name = n
+                    end
+                end
+
+                -- EJ 里没有这些装备，只能拿客户端自己的完整链接；链接不对
+                -- 就读不出属性表，属性页签会把它们当成空条目丢掉。
+                local link
+                if type(addon.GetItemInfo) == "function" then
+                    local okL, _, clientLink = pcall(addon.GetItemInfo, itemID)
+                    if okL and type(clientLink) == "string" and clientLink ~= ""
+                        and not addon.IsSecret(clientLink) then
+                        link = clientLink
+                    end
+                end
+                -- 客户端还没缓存这件装备时也要先建条目（名字显示"载入中"），
+                -- 属性由 StartDataAutoFill 在物品库就绪后补算。
+                if type(C_Item) == "table" and type(C_Item.RequestLoadItemDataByID) == "function" then
+                    pcall(C_Item.RequestLoadItemDataByID, itemID)
+                end
+                local entry = self.BuildEntryFor({
+                    itemID = itemID,
+                    name   = ok and name or nil,
+                    link   = ok and link or nil,
+                    icon   = ok and icon or nil,
+                    slot   = (ok and equipLoc and equipLoc ~= "" and equipLoc)
+                             or TIER_SLOT_EQUIPLOC[slotKey],
+                }, enc)
+                if entry then
+                    entry.isTierPiece = true
+                    -- 静态表已经钉死职业，别让"物品还没缓存"把职业范围放宽成全员
+                    entry.clsMask = 2 ^ (classID - 1)
+                    out[#out + 1] = entry
+                end
+            end
+        end
+    end
+    return out
+end
+
+--------------------------------------------------------------
 -- 供团队副本模块复用：
 --   raidMode = true 时不套用"大秘境神话 6/6"口径，按物品自身数值展示，
 --   否则团队副本装备会被算成大秘境装等，属性失真。
@@ -1180,6 +1386,13 @@ function addon.BuildEntryFor(info, enc)
             entry.ilvl         = 0
             entry.link         = baseLink
             entry.needsRefresh = false
+        elseif enc.forceMyth then
+            -- 兑换后的套装部件：按"神话 6/6"口径展示（334 装等），
+            -- 不跟团本的"物品自身数值"走 —— 官方给的是 219 的基础版。
+            ApplyMythData(entry, enc.specID)
+            entry.isRaid      = true
+            entry.needsRefresh = false
+            return entry
         elseif baseLink then
             local s, r = ComputeStats(baseLink)
             entry.stats    = s or {}
@@ -1336,7 +1549,10 @@ function addon:RecomputeSpecCompatibility()
 
     local fixed = 0
     for _, entry in ipairs(pool) do
-        if entry.itemID and entry.pri == nil and addon.SlotRequiresPrimary(entry.slotKey) then
+        -- 套装部件的职业由静态表钉死，**绝不能**再用甲种/属性反推覆盖
+        -- （皮甲四职业共用，覆盖后德鲁伊下会冒出盗贼套装）
+        if entry.itemID and not entry.isTierPiece
+            and entry.pri == nil and addon.SlotRequiresPrimary(entry.slotKey) then
             local m, p, known = addon.GetItemClassCompat(entry.itemID, entry.baseLink)
             if m and m ~= 0 then entry.clsMask = m end
             if known then
@@ -1388,7 +1604,8 @@ function addon:ApplyClassFilter()
                         instanceID = entry.instanceID,
                         journalID  = entry.journalID or entry.instanceID,
                         name       = entry.dungeonName ~= "" and entry.dungeonName
-                                     or ("Dungeon " .. tostring(entry.instanceID)),
+                                     or string.format(addon.L["DUNGEON_PLACEHOLDER"],
+                                          tostring(entry.instanceID)),
                         bosses     = {},
                     }
                 end
@@ -1545,7 +1762,7 @@ function addon:FinalizeData()
 
     if #loot == 0 then
         if not dataReady then
-            print("|cff00ccff[大饼博士]|r " .. addon.L["SCAN_FAILED"])
+            print(addon.PREFIX .. addon.L["SCAN_FAILED"])
         end
         return
     end
@@ -2063,16 +2280,26 @@ end
 --------------------------------------------------------------
 -- InitData —— 插件唯一的入口
 --   装备数据在一个游戏版本内是静态的：
---     · 存档里已有本版本的数据池 → 直接展开、本地筛选，完全不碰副本手册
---     · 没有 / 版本对不上        → 走一次全量扫描（RunFullScan）
+--     · 存档里已有"本版本 + 本插件版本"抓的数据 → 直接展开、本地筛选
+--     · 没有 / 版本对不上            → 走一次全量扫描（RunFullScan）
+--
+--   "版本对不上"的三种情况（见 ItemDB.PoolStaleReason）：
+--     插件更新过（本地分类逻辑可能改了） / 游戏小版本更新 / 游戏 build 变了。
+--   任何一种都强制重抓一次，保证存档里的数据和当前插件代码是配套的。
 --------------------------------------------------------------
 function addon:InitData(classID, specID)
     self.currentClassID = classID or self.currentClassID
     self.currentSpecID  = specID or self.currentSpecID
 
-    if self:LoadPool() then
+    -- 上次解析出的"当前版本范围"先装回去：不重新扫手册也能正确过滤旧数据
+    if not addon.scopeApplied then
+        addon.scopeApplied = true
+        if addon.ApplyStoredScope then addon.ApplyStoredScope() end
+    end
+
+    if self:IsPoolValid() and self:LoadPool() then
         self:ApplyClassFilter()
-        if self.OnDataReady then self:OnDataReady() end
+        if self.OnDataReady then self.OnDataReady() end
         self:ScheduleStartupFill()
         return
     end
@@ -2080,12 +2307,26 @@ function addon:InitData(classID, specID)
     -- 已经在抓数据了：不要重复排队（否则会互相触发，一直重建）
     if self.poolBuilding then return end
 
-    -- 存档里没有可用的池子：本版本第一次启动（或刚打过补丁）
-    local stamp = self:GetPoolStamp()
-    if stamp and stamp.build ~= addon.GetGameStamp() then
-        print("|cff00ccff[大饼博士]|r " ..
-            (addon.L["POOL_STALE_AUTO"] or "检测到游戏已更新，正在自动重建装备数据…"))
+    local reason = self:PoolStaleReason()
+    local stamp  = self:GetPoolStamp()
+
+    -- 戳记过期但格式还能读：先把旧数据挂上去显示，别让界面空着等重抓
+    if reason and reason ~= "empty" and self:LoadPool(true) then
+        self:ApplyClassFilter()
+        if self.OnDataReady then self.OnDataReady() end
+        self:ScheduleStartupFill()
     end
+
+    if reason == "addon" and stamp then
+        print(addon.PREFIX .. string.format(addon.L["POOL_STALE_ADDON"],
+            tostring(stamp.addonVer or "?"), tostring(addon.version or "?")))
+    elseif reason == "game" or reason == "build" then
+        print(addon.PREFIX .. addon.L["POOL_STALE_AUTO"])
+    elseif reason == "locale" then
+        -- 客户端语言换了：池子里的名字是旧语言，必须按新语言重抓
+        print(addon.PREFIX .. addon.L["POOL_LOCALE"])
+    end
+
     self:RebuildPool("init")
 end
 
@@ -2120,37 +2361,53 @@ function addon:RunFullScan(classID, specID)
     self:BeginEJQuiet()
     SafeCall(EJ_SetDifficulty, MPLUS_DIFFICULTY)
 
-    -- 本赛季大秘境列表：**只认静态赛季表的 8 个本**。
-    --   挑战模式接口只用来决定"顺序"：只有当它给出的 8 个 cmID 与静态表
-    --   完全吻合时才采用它的顺序；数量不对 / 有陌生 cmID（赛季中途轮换、
-    --   PTR 数据混入）时一律退回静态表，避免把过期本混进装备池。
+    -- 本赛季大秘境列表：
+    --   **以挑战模式赛季表为准**（C_ChallengeMode.GetMapTable）——
+    --   赛季轮换 / 游戏更新加本，这里会自己变，不用改插件。
+    --   静态表只做两件事：① 定展示顺序；② 接口不可用时兜底。
+    --   以前要求"API 给出的 cmID 必须和静态表完全一致"，只要赛季一换
+    --   就整个退回静态表，新副本永远出不来。
     local cmList = {}
     do
-        local staticList = {}
-        for _, dg in ipairs(SEASON_DUNGEONS) do
-            staticList[#staticList + 1] = { cmID = dg.cmID, name = dg.name, mapID = dg.mapID }
-        end
+        local orderOf = {}
+        for i, dg in ipairs(SEASON_DUNGEONS) do orderOf[dg.cmID] = i end
 
-        local ordered
+        local apiList
         local mapTable = SafeCall(GetMapTable)
-        if type(mapTable) == "table" and #mapTable == #SEASON_DUNGEONS then
-            local valid, tmp = true, {}
+        if type(mapTable) == "table" and #mapTable > 0 then
+            apiList = {}
             for _, cmID in ipairs(mapTable) do
-                local dg = SEASON_BY_CM[cmID]
-                if not dg then valid = false; break end
-                local _, mapID = SafeCall(GetMapUIInfo, cmID)
-                tmp[#tmp + 1] = {
-                    cmID   = dg.cmID,
-                    name   = dg.name,
-                    mapID  = mapID or dg.mapID,
-                }
+                if type(cmID) == "number" and cmID > 0 then
+                    local name, mapID = SafeCall(GetMapUIInfo, cmID)
+                    local known = SEASON_BY_CM[cmID]
+                    apiList[#apiList + 1] = {
+                        cmID  = cmID,
+                        name  = (type(name) == "string" and name ~= "" and not IsSecret(name) and name)
+                                or (known and known.name) or ("Dungeon " .. cmID),
+                        mapID = (type(mapID) == "number" and mapID > 0 and mapID)
+                                or (known and known.mapID),
+                        -- 静态表里有的按静态顺序；没见过的新本排到后面（按 cmID）
+                        order = orderOf[cmID] or (1000 + cmID),
+                    }
+                end
             end
-            if valid then ordered = tmp end
+            if #apiList == 0 then apiList = nil end
         end
 
-        cmList = ordered or staticList
+        if apiList then
+            table.sort(apiList, function(a, b)
+                if a.order ~= b.order then return a.order < b.order end
+                return a.cmID < b.cmID
+            end)
+            cmList = apiList
+            self.seasonCMFromAPI = true
+        else
+            for _, dg in ipairs(SEASON_DUNGEONS) do
+                cmList[#cmList + 1] = { cmID = dg.cmID, name = dg.name, mapID = dg.mapID }
+            end
+            self.seasonCMFromAPI = false
+        end
         self.seasonCMCount = #cmList
-        self.seasonCMFromAPI = ordered and true or false
     end
 
     local instances = ResolveSeasonInstances(cmList)
@@ -2161,17 +2418,32 @@ function addon:RunFullScan(classID, specID)
             instances[#instances + 1] = {
                 journalID  = dg.journalID,
                 instanceID = dg.mapID,
-                name       = dg.name,
+                name       = addon.StaticDungeonName and addon.StaticDungeonName(dg) or dg.name,
                 cmID       = dg.cmID,
                 mapID      = dg.mapID,
             }
         end
     end
     if #instances == 0 then
-        print("|cff00ccff[大饼博士]|r " .. addon.L["SCAN_FAILED"])
+        print(addon.PREFIX .. addon.L["SCAN_FAILED"])
         self.dungeonScanDone = true      -- 让装备池构建流程继续往下走，不要干等
         self:EndEJQuiet()
         return
+    end
+
+    -- 登记本轮解析出的赛季范围：装备池只保留这些副本的条目，
+    -- 同时写进存档，保证下次登录（不扫手册）算出来的范围一致。
+    do
+        local dgScope = {}
+        for _, inst in ipairs(instances) do
+            dgScope[#dgScope + 1] = {
+                journalID = inst.journalID,
+                mapID     = inst.mapID or inst.instanceID,
+                cmID      = inst.cmID,
+                name      = inst.name,
+            }
+        end
+        addon.SetCurrentScope({ dungeons = dgScope })
     end
 
     -- 副本列表（侧边栏）
@@ -2364,6 +2636,11 @@ function addon:FilterBySlot(slotKey)
 end
 
 function addon:FilterByDungeon(instanceID)
+    -- nil = "全部地下城"：用已经按职业/专精筛好的地下城全量列表，
+    -- 不要再走 byDungeon[nil]，那只会得到空表。
+    if instanceID == nil then
+        return CopyList(self.allLoot)
+    end
     return CopyList(self.byDungeon[instanceID])
 end
 
@@ -2552,13 +2829,14 @@ end
 -- /dl debug : 排查用输出
 --------------------------------------------------------------
 function addon:PrintDebugInfo()
-    local prefix = "|cff00ccff[大饼博士]|r "
+    local L = addon.L
+    local prefix = addon.PREFIX
     print(prefix .. "v" .. tostring(addon.version) .. " / cache " .. tostring(addon.CACHE_VERSION))
 
     -- 装备数据池（版本化的全量数据，一个版本只抓一次）
-    print("  数据池: " .. (addon.PoolSummary and addon:PoolSummary() or "?"))
-    print("  当前游戏: " .. tostring(addon.GetGameStamp and addon.GetGameStamp() or "?"))
-    print(string.format("  内存池: %d 件 / 当前筛选后: 地下城 %d · 团队副本 %d",
+    print(string.format(L["DBG_POOL"], addon.PoolSummary and addon:PoolSummary() or "?"))
+    print(string.format(L["DBG_GAME"], tostring(addon.GetGameStamp and addon:GetGameStamp() or "?")))
+    print(string.format(L["DBG_MEMPOOL"],
         #(addon.pool or {}), #(addon.allLoot or {}), #(addon.allRaid or addon.raidLoot or {})))
 
     local mapTable = SafeCall(GetMapTable)
@@ -2567,7 +2845,7 @@ function addon:PrintDebugInfo()
         for _, id in ipairs(mapTable) do ids[#ids + 1] = tostring(id) end
         print("  GetMapTable: " .. table.concat(ids, ", "))
     else
-        print("  GetMapTable: 不可用，使用静态赛季表")
+        print(L["DBG_MAPTABLE_OFF"])
     end
 
     -- 手册接口可用性
@@ -2579,23 +2857,23 @@ function addon:PrintDebugInfo()
         { "C_Item.GetItemStats",                   C_Item and C_Item.GetItemStats },
     }
     for _, item in ipairs(apiChecks) do
-        print(string.format("  %s: %s", item[1], type(item[2]) == "function" and "OK" or "缺失"))
+        print(string.format("  %s: %s", item[1],
+            type(item[2]) == "function" and L["DBG_OK"] or L["DBG_MISSING"]))
     end
 
     local dungeons = self.dungeons or {}
-    print(string.format("  关注范围: 本赛季大秘境 %d 个 / 当前版本团本 %d 个",
-        #SEASON_DUNGEONS, #CURRENT_RAIDS))
-    print(string.format("  赛季来源: %s（%d 个本）",
-        self.seasonCMFromAPI and "挑战模式顺序" or "静态赛季表",
+    print(string.format(L["DBG_SCOPE"], #SEASON_DUNGEONS, #CURRENT_RAIDS))
+    print(string.format(L["DBG_SEASON_SRC"],
+        self.seasonCMFromAPI and L["DBG_SEASON_SRC_API"] or L["DBG_SEASON_SRC_STATIC"],
         self.seasonCMCount or #SEASON_DUNGEONS))
-    print(string.format("  本赛季地下城: %d 个", #dungeons))
+    print(string.format(L["DBG_DUNGEONS"], #dungeons))
     for _, dg in ipairs(dungeons) do
         local count = (self.byDungeon and self.byDungeon[dg.instanceID] and #self.byDungeon[dg.instanceID]) or 0
-        print(string.format("    %s  (手册 %s / 地图 %s)  装备 %d 件",
+        print(string.format(L["DBG_DUNGEON_LINE"],
             tostring(dg.name), tostring(dg.journalID), tostring(dg.instanceID), count))
     end
 
-    print(string.format("  团队副本: %d 个 / 装备 %d 件 / ROLL 币池 %d 个（%d 件）",
+    print(string.format(L["DBG_RAIDS"],
         #(self.raidInstances or {}), #(self.raidLoot or {}),
         self.CountRollPools and self:CountRollPools() or 0,
         self.CountRollRecords and self:CountRollRecords() or 0))
@@ -2603,11 +2881,11 @@ function addon:PrintDebugInfo()
         local cnt = (self.raidByInstance and self.raidByInstance[raid.journalID]
                      and #self.raidByInstance[raid.journalID]) or 0
         local bosses = (self.raidBosses and self.raidBosses[raid.journalID]) or {}
-        print(string.format("    %s  (手册 %s)  首领 %d / 装备 %d 件  ·  套装兑换物 %d 件",
+        print(string.format(L["DBG_RAID_LINE"],
             tostring(raid.name), tostring(raid.journalID), raid.bossCount or 0, cnt,
             self.CountRaidTokens and self:CountRaidTokens(raid.journalID) or 0))
         if #bosses > 0 then
-            print("      首领顺序: " .. table.concat(bosses, " → "))
+            print(string.format(L["DBG_BOSS_ORDER"], table.concat(bosses, L["ARROW"])))
         end
     end
 
@@ -2622,37 +2900,39 @@ function addon:PrintDebugInfo()
             priNone = priNone + 1
         end
     end
-    print(string.format("  主属性判定: 力量/敏捷/智力 %d / 无主属性 %d / 未知 %d",
-        priHit, priNone, priUnknown))
-    print(string.format("  当前筛选: 职业 %s / 专精 %s（0 = 全部专精）",
+    print(string.format(L["DBG_PRI"], priHit, priNone, priUnknown))
+    print(string.format(L["DBG_FILTER"],
         tostring(self.currentClassID), tostring(self.currentSpecID)))
 
     -- 专精筛选自检：主属性 + 实际挡掉的件数（0 说明专精筛选没起作用）
-    local PRI_LABEL = { STRENGTH = "力量", AGILITY = "敏捷", INTELLECT = "智力" }
+    local PRI_LABEL = {
+        STRENGTH  = L["DBG_PRI_STRENGTH"],
+        AGILITY   = L["DBG_PRI_AGILITY"],
+        INTELLECT = L["DBG_PRI_INTELLECT"],
+    }
     local specPri = addon.SPEC_PRIMARY_STAT and addon.SPEC_PRIMARY_STAT[self.currentSpecID or 0]
-    print(string.format("  专精主属性: %s / 已挡掉不符 %d 件",
-        specPri and (PRI_LABEL[specPri] or specPri) or "未指定（全部专精）",
+    print(string.format(L["DBG_SPEC_PRI"],
+        specPri and (PRI_LABEL[specPri] or specPri) or L["DBG_SPEC_ALL"],
         self.specFilterCount or 0))
 
     -- 专精掉落标记（SpecLoot）：这是专精筛选真正依赖的数据
     if self.SpecLootStats then
         local n, ex, total, valid = self:SpecLootStats()
         if valid and n > 0 then
-            print(string.format("  专精标记: %d 件（专精专属 %d 件）/ 覆盖 %d 个专精",
-                n, ex, #(addon.SPEC_ORDER or {})))
+            print(string.format(L["DBG_SPEC_MARK"], n, ex, #(addon.SPEC_ORDER or {})))
         elseif self.specLootUnsupported then
-            print("  专精标记: 客户端没有 EJ_SetLootFilter，只能按主属性推断")
+            print(L["DBG_SPEC_UNSUPPORTED"])
         elseif self.specScanRunning then
-            print(string.format("  专精标记: 正在扫描 %d / %d 个专精",
+            print(string.format(L["DBG_SPEC_SCANNING"],
                 self.specScanProgress or 0, #(addon.SPEC_ORDER or {})))
         else
-            print("  专精标记: 未生成（/dl spec 可强制重扫）")
+            print(L["DBG_SPEC_NOT_YET"])
         end
     end
 
-    -- 被剔除的副本（野外首领 / 无史诗掉落），用来确认"至暗之夜"这类分组已被过滤
+    -- 被剔除的副本（野外首领 / 无史诗掉落）
     if self.raidExcluded and #self.raidExcluded > 0 then
-        print("  已剔除: " .. table.concat(self.raidExcluded, "、"))
+        print(string.format(L["DBG_EXCLUDED"], table.concat(self.raidExcluded, L["LIST_SEP"])))
     end
 
     local withBoss, mythCount, fallbackCount = 0, 0, 0
@@ -2661,22 +2941,23 @@ function addon:PrintDebugInfo()
         if entry.myth then mythCount = mythCount + 1 end
         if entry.fromFallback then fallbackCount = fallbackCount + 1 end
     end
-    print(string.format("  装备条目: %d（含首领名 %d / 神话 6-6 %d / 静态占位 %d）",
+    print(string.format(L["DBG_ENTRIES"],
         #(self.allLoot or {}), withBoss, mythCount, fallbackCount))
 
     -- 图标来源自检：API 是否存在 + 前几件的实际取值
-    print(string.format("  图标 API: GetItemIconByID=%s / GetItemIcon=%s / GetItemInfoInstant=%s",
-        (type(C_Item) == "table" and type(C_Item.GetItemIconByID) == "function") and "OK" or "缺失",
-        type(GetItemIcon) == "function" and "OK" or "缺失",
-        type(GetItemInfoInstant) == "function" and "OK" or "缺失"))
-    print(string.format("  品质色表 ITEM_QUALITY_COLORS: %s（列表统一按史诗 4 绘制）",
-        type(ITEM_QUALITY_COLORS) == "table" and "OK" or "缺失"))
+    print(string.format(L["DBG_ICON_API"],
+        (type(C_Item) == "table" and type(C_Item.GetItemIconByID) == "function")
+            and L["DBG_OK"] or L["DBG_MISSING"],
+        type(GetItemIcon) == "function" and L["DBG_OK"] or L["DBG_MISSING"],
+        type(GetItemInfoInstant) == "function" and L["DBG_OK"] or L["DBG_MISSING"]))
+    print(string.format(L["DBG_QUALITY_TABLE"],
+        type(ITEM_QUALITY_COLORS) == "table" and L["DBG_OK"] or L["DBG_MISSING"]))
 
     local shown = 0
     for _, entry in ipairs(self.allLoot or {}) do
         if shown >= 5 then break end
         shown = shown + 1
-        print(string.format("    #%d %s  图标=%s(%s)  物品库品质=%s",
+        print(string.format(L["DBG_SAMPLE"],
             entry.itemID,
             tostring(entry.name or "?"),
             tostring(entry.icon),
